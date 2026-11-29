@@ -7,67 +7,92 @@
 # Нужен из-за метода `list`: он затеняет встроенный `list` внутри класса (как в порте).
 from __future__ import annotations
 
+from threading import RLock
 from notify.domain.channel import Attempt
+from notify.domain.errors import IdempotencyKeyConflict, NotificationNotFound
 from notify.domain.notification import Notification, NotificationStatus
 from notify.domain.repository import CreateResult
 
 
 class InMemoryNotificationRepository:
-    """TODO(B): состояние в словарях, ВСЕ методы под одним `threading.Lock` (потоки воркера и
-    эндпоинтов). Предложение по хранению:
-      - `_by_id: dict[str, Notification]` — в порядке создания (dict помнит порядок вставки);
-      - `_by_key: dict[str, tuple[str, str]]` — idempotency_key → (id, request_hash);
-      - `_attempts: dict[str, list[Attempt]]`.
-    Отдавайте КОПИИ или восстановленные объекты, а не внутренние: внешний код не должен менять
-    хранимое состояние в обход методов (в SQL так и есть). Копию уведомления делайте через
-    полный конструктор `Notification(...)`, а не обходом приватных полей.
-    """
-
     def __init__(self) -> None:
-        # TODO(B): lock, словари
-        raise NotImplementedError
+        self._lock = RLock()
+        self._by_id: dict[str, Notification] = {}
+        self._by_key: dict[str, tuple[str, str]] = {}
+        self._attempts: dict[str, list[Attempt]] = {}
 
-    def create(
-        self, notification: Notification, idempotency_key: str, request_hash: str
-    ) -> CreateResult:
-        """TODO(B): ключа нет → сохранить, CreateResult(копия, created=True). Ключ есть и хэш тот
-        же → CreateResult(ТЕКУЩЕЕ состояние, created=False). Хэш другой → IdempotencyKeyConflict."""
-        raise NotImplementedError
+    @staticmethod
+    def _copy(n: Notification) -> Notification:
+        return Notification(id=n.id, channel=n.channel, recipient=n.recipient, message=n.message,
+            status=n.status, failure_reason=n.failure_reason, failure_detail=n.failure_detail,
+            created_at=n.created_at, updated_at=n.updated_at)
+
+    def create(self, notification: Notification, idempotency_key: str, request_hash: str) -> CreateResult:
+        with self._lock:
+            previous = self._by_key.get(idempotency_key)
+            if previous:
+                if previous[1] != request_hash:
+                    raise IdempotencyKeyConflict()
+                return CreateResult(self._copy(self._by_id[previous[0]]), False)
+            self._by_id[notification.id] = self._copy(notification)
+            self._by_key[idempotency_key] = (notification.id, request_hash)
+            self._attempts[notification.id] = []
+            return CreateResult(self._copy(notification), True)
 
     def get(self, notification_id: str) -> Notification | None:
-        """TODO(B): None, если нет (в том числе неверный формат id)."""
-        raise NotImplementedError
+        with self._lock:
+            n = self._by_id.get(notification_id)
+            return self._copy(n) if n else None
 
     def attempts(self, notification_id: str) -> tuple[Attempt, ...]:
-        """TODO(B): попытки в порядке выполнения; для неизвестного id — пустой кортеж."""
-        raise NotImplementedError
+        with self._lock:
+            return tuple(self._attempts.get(notification_id, ()))
 
-    def list(
-        self, status: NotificationStatus | None, limit: int, offset: int
-    ) -> tuple[list[Notification], int]:
-        """TODO(B): новые первыми, фильтр по статусу, срез offset:offset+limit, total по фильтру.
-        Порядок при равных created_at — тот же, что в SQL (обратный порядку создания)."""
-        raise NotImplementedError
+    def list(self, status: NotificationStatus | None, limit: int, offset: int) -> tuple[list[Notification], int]:
+        with self._lock:
+            values = list(self._by_id.values())
+            if status is not None:
+                values = [n for n in values if n.status == status]
+            values.reverse()
+            total = len(values)
+            return [self._copy(n) for n in values[offset:offset + limit]], total
 
     def cancel(self, notification_id: str) -> Notification:
-        """TODO(B): нет записи → NotificationNotFound(notification_id). Иначе `cancel()` на
-        копии: при недопустимом переходе исключение InvalidTransition приходит из ядра,
-        состояние не меняется. Проверка и запись — под одним lock."""
-        raise NotImplementedError
+        with self._lock:
+            n = self._by_id.get(notification_id)
+            if n is None:
+                raise NotificationNotFound(notification_id)
+            updated = self._copy(n)
+            updated.cancel()
+            self._by_id[notification_id] = updated
+            return self._copy(updated)
 
     def list_accepted(self, limit: int) -> list[Notification]:
-        """TODO(B): accepted в порядке создания, не больше limit."""
-        raise NotImplementedError
+        with self._lock:
+            return [self._copy(n) for n in self._by_id.values() if n.status == NotificationStatus.ACCEPTED][:limit]
 
     def claim(self, notification_id: str) -> Notification | None:
-        """TODO(B): accepted → sending под lock; иначе (нет, взято, отменено) → None."""
-        raise NotImplementedError
+        with self._lock:
+            n = self._by_id.get(notification_id)
+            if n is None or n.status != NotificationStatus.ACCEPTED:
+                return None
+            claimed = self._copy(n)
+            claimed.start()
+            self._by_id[notification_id] = claimed
+            return self._copy(claimed)
 
     def finish(self, notification: Notification, attempts: tuple[Attempt, ...]) -> bool:
-        """TODO(B): в хранилище запись должна быть в sending, иначе False и ничего не менять.
-        Иначе записать статус, причину, пояснение, updated_at и попытки ОДНОЙ операцией под lock
-        (при ошибке на полпути не должно остаться частичной записи)."""
-        raise NotImplementedError
+        with self._lock:
+            current = self._by_id.get(notification.id)
+            if current is None or current.status != NotificationStatus.SENDING:
+                return False
+            if notification.status not in (NotificationStatus.DELIVERED, NotificationStatus.FAILED):
+                return False
+            replacement = self._copy(notification)
+            new_attempts = list(self._attempts.get(notification.id, ())) + list(attempts)
+            self._by_id[notification.id] = replacement
+            self._attempts[notification.id] = new_attempts
+            return True
 
     def ping(self) -> bool:
         return True

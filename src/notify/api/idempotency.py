@@ -1,17 +1,18 @@
 """`Idempotency-Key` и отпечаток тела (ADR-0002, п. 1–2)."""
 
-# TODO(B): `from notify.api.errors import ApiError` понадобится в `validate_key`.
+import hashlib
+import json
+from notify.api.errors import ApiError
 
 
 def validate_key(raw: str | None) -> str:
-    """TODO(B): отсутствует или пустой → ApiError("missing_idempotency_key", 400);
-    длина > 255 или символы вне видимых ASCII (0x21–0x7E) → ApiError("invalid_params", 422)
-    с details {"fields": [{"field": "Idempotency-Key", "problem": "..."}]}."""
-    raise NotImplementedError
+    if raw is None or raw == "":
+        raise ApiError("missing_idempotency_key", "Header Idempotency-Key is required", {"header": "Idempotency-Key"})
+    if len(raw) > 255 or any(ord(ch) < 0x21 or ord(ch) > 0x7e for ch in raw):
+        raise ApiError("invalid_params", "Request parameters are invalid", {"fields": [{"field": "Idempotency-Key", "problem": "must contain 1..255 visible ASCII characters"}]})
+    return raw
 
 
 def request_hash(channel: str, recipient: str, message: str) -> str:
-    """TODO(B): SHA-256 (hex) от канонического JSON {"channel","recipient","message"}:
-    `json.dumps(..., sort_keys=True, separators=(",", ":"), ensure_ascii=False)`, кодировка UTF-8.
-    Порядок полей и форматирование исходного JSON на хэш не влияют (Н49)."""
-    raise NotImplementedError
+    payload = json.dumps({"channel": channel, "recipient": recipient, "message": message}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
