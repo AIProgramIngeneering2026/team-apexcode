@@ -7,23 +7,19 @@
 - `details` всегда объект.
 """
 
+import logging
 from typing import Any
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import JSONResponse
+from notify.domain.errors import (NotifyError, UnknownChannel, InvalidParams, InvalidTransition,
+    NotificationNotFound, IdempotencyKeyConflict)
 
-from fastapi import FastAPI
-
-# Код ошибки → HTTP-статус (openapi.yaml, схема Error). Коды ядра приходят из `NotifyError.code`.
-STATUS_BY_CODE: dict[str, int] = {
-    "bad_request": 400,
-    "missing_idempotency_key": 400,
-    "not_found": 404,
-    "method_not_allowed": 405,
-    "idempotency_key_conflict": 409,
-    "invalid_transition": 409,
-    "payload_too_large": 413,
-    "unknown_channel": 422,
-    "invalid_params": 422,
-    "internal_error": 500,
-}
+logger = logging.getLogger(__name__)
+STATUS_BY_CODE = {"bad_request":400,"missing_idempotency_key":400,"not_found":404,
+ "method_not_allowed":405,"idempotency_key_conflict":409,"invalid_transition":409,
+ "payload_too_large":413,"unknown_channel":422,"invalid_params":422,"internal_error":500}
 
 
 class ApiError(Exception):
@@ -53,21 +49,52 @@ def error_body(
 
 
 def register_error_handlers(app: FastAPI) -> None:
-    """TODO(B): зарегистрировать обработчики, все отвечают через `error_body`:
+    def response(request: Request, code: str, message: str, details: dict[str, Any] | None = None, status: int | None = None):
+        cid = getattr(request.state, "correlation_id", "")
+        return JSONResponse(error_body(code,message,details or {},cid), status_code=status or STATUS_BY_CODE[code],
+                            headers={"X-Correlation-ID":cid} if cid else None)
 
-    - `ApiError` → его статус и код;
-    - ядро: `UnknownChannel` → 422, details {channel, available}; `InvalidParams` → 422,
-      details {fields: [{field, problem}]}; `InvalidTransition` → 409, details {notification_id,
-      current_status, requested_status}; `NotificationNotFound` → 404, details {notification_id};
-      `IdempotencyKeyConflict` → 409, details {header: "Idempotency-Key"};
-    - `RequestValidationError` (FastAPI: `limit`, `status`, `offset` в query) → 422 invalid_params,
-      fields из `exc.errors()`: берите ТОЛЬКО `loc` (имя поля) и короткий `problem`, НЕ `input` и
-      не `msg`, если в нём может оказаться значение;
-    - `StarletteHTTPException`: 404 → not_found («Resource not found»), 405 → method_not_allowed,
-      остальные — по статусу; `id` неверного формата даёт тот же 404, что и несуществующий;
-    - `Exception` → 500 internal_error с общим текстом; стек пишется только в лог.
+    @app.exception_handler(ApiError)
+    async def api_error(request: Request, exc: ApiError):
+        return response(request, exc.code, exc.message, exc.details, exc.status)
 
-    Важно: ответ на `Exception` формирует `ServerErrorMiddleware`, он снаружи ваших middleware,
-    поэтому заголовок `X-Correlation-ID` для 500 нужно выставить в самом обработчике.
-    """
-    raise NotImplementedError
+    @app.exception_handler(NotifyError)
+    async def domain_error(request: Request, exc: NotifyError):
+        if isinstance(exc, UnknownChannel):
+            details={"channel":exc.channel,"available":list(exc.available)}
+        elif isinstance(exc, InvalidParams):
+            details={"fields":[{"field":f.field,"problem":f.problem} for f in exc.fields]}
+        elif isinstance(exc, InvalidTransition):
+            details={"notification_id":exc.notification_id,"current_status":exc.current_status,"requested_status":exc.requested_status}
+        elif isinstance(exc, NotificationNotFound):
+            details={"notification_id":exc.notification_id}
+        elif isinstance(exc, IdempotencyKeyConflict):
+            details={"header":"Idempotency-Key"}
+        else:
+            details={}
+        return response(request, exc.code, str(exc), details)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        fields=[]
+        for err in exc.errors():
+            loc=err.get("loc",())
+            field=str(loc[-1]) if loc else "request"
+            fields.append({"field":field,"problem":"invalid or missing value"})
+        return response(request,"invalid_params","Request parameters are invalid",{"fields":fields})
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        if exc.status_code == 404:
+            return response(request,"not_found","Resource not found",{})
+        if exc.status_code == 405:
+            return response(request,"method_not_allowed","Method not allowed",{},405)
+        return response(request,"bad_request" if exc.status_code < 500 else "internal_error",
+                        "Request failed" if exc.status_code < 500 else "Internal server error",{},exc.status_code)
+
+    @app.exception_handler(Exception)
+    async def unexpected(request: Request, exc: Exception):
+        logger.error("unhandled API exception: %s", type(exc).__name__)
+        cid=getattr(request.state,"correlation_id","")
+        body=error_body("internal_error","Internal server error",{},cid)
+        return JSONResponse(body,status_code=500,headers={"X-Correlation-ID":cid} if cid else None)
