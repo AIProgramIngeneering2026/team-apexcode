@@ -82,16 +82,20 @@ class InMemoryNotificationRepository:
             return self._copy(claimed)
 
     def finish(self, notification: Notification, attempts: tuple[Attempt, ...]) -> bool:
+        if notification.status not in (NotificationStatus.DELIVERED, NotificationStatus.FAILED):
+            raise ValueError("finish expects a notification in delivered or failed state")
+        if notification.status is NotificationStatus.DELIVERED and not (
+            attempts and attempts[-1].ok
+        ):
+            raise ValueError("a delivered notification needs a successful last attempt")
         with self._lock:
             current = self._by_id.get(notification.id)
             if current is None or current.status != NotificationStatus.SENDING:
                 return False
-            if notification.status not in (NotificationStatus.DELIVERED, NotificationStatus.FAILED):
-                return False
-            replacement = self._copy(notification)
-            new_attempts = list(self._attempts.get(notification.id, ())) + list(attempts)
-            self._by_id[notification.id] = replacement
-            self._attempts[notification.id] = new_attempts
+            self._by_id[notification.id] = self._copy(notification)
+            self._attempts[notification.id] = list(
+                self._attempts.get(notification.id, ())
+            ) + list(attempts)
             return True
 
     def ping(self) -> bool:
