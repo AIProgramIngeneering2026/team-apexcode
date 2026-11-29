@@ -1,9 +1,7 @@
 """Тело запроса и сериализация ответов по docs/api/openapi.yaml (схемы Notification, Attempt)."""
 
 from typing import Any
-
 from pydantic import BaseModel, ConfigDict
-
 from notify.domain.channel import Attempt
 from notify.domain.notification import Notification
 
@@ -21,13 +19,14 @@ class NotificationCreate(BaseModel):
     message: str
 
 
-def notification_to_dict(notification: Notification) -> dict[str, Any]:
-    """TODO(B): id, channel, recipient, message, status, failure_reason, failure_detail,
-    created_at, updated_at (время в ISO 8601 с `Z`/+00:00; enum → строка; None → null)."""
-    raise NotImplementedError
+def notification_to_dict(n: Notification) -> dict[str, Any]:
+    return {"id": n.id, "channel": n.channel, "recipient": n.recipient, "message": n.message,
+            "status": n.status.value, "failure_reason": n.failure_reason.value if n.failure_reason else None,
+            "failure_detail": n.failure_detail, "created_at": n.created_at.isoformat(),
+            "updated_at": n.updated_at.isoformat()}
 
 
-def attempt_to_dict(number: int, attempt: Attempt) -> dict[str, Any]:
-    """TODO(B): number, started_at, duration_ms, outcome ("success"/"failure"), status_code,
-    reason. Тела ответа получателя в попытках нет и быть не должно."""
-    raise NotImplementedError
+def attempt_to_dict(number: int, a: Attempt) -> dict[str, Any]:
+    return {"number": number, "started_at": a.started_at.isoformat(), "duration_ms": a.duration_ms,
+            "outcome": "success" if a.ok else "failure", "status_code": a.status_code,
+            "reason": a.reason.value if a.reason else None}
