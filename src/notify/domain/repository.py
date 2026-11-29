@@ -51,7 +51,11 @@ class NotificationRepository(Protocol):
     def list(
         self, status: NotificationStatus | None, limit: int, offset: int
     ) -> tuple[list[Notification], int]:
-        """Новые первыми; второй элемент — общее число записей по фильтру (`total`)."""
+        """Новые первыми; второй элемент — общее число записей по фильтру (`total`).
+
+        Порядок при равных `created_at` контрактом не определён (SQL-реализация сортирует
+        по `id`), тесты на равные времена не рассчитывают.
+        """
 
     def cancel(self, notification_id: str) -> Notification:
         """Условный `accepted → cancelled`.
@@ -77,6 +81,10 @@ class NotificationRepository(Protocol):
         (статус, причина, пояснение, время) и вставка `attempts`. Если затронуто 0 строк
         (например, восстановление уже перевело уведомление в `failed`), ничего не
         записывается и возвращается `False`.
+
+        `ValueError`, если `notification` не в `delivered`/`failed` или `delivered` без
+        попыток либо с неуспешной последней попыткой: «доставлено» без успешной попытки
+        записать нельзя (нарушение Н46).
         """
 
     def ping(self) -> bool:

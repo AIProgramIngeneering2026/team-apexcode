@@ -75,6 +75,22 @@ docker compose up
 curl http://localhost:8000/health
 ```
 
+## Миграции базы данных
+
+Схему БД создают только миграции Alembic (`migrations/`); приложение таблиц при старте не создаёт.
+URL берётся из переменной `NOTIFY_DATABASE_URL` (по умолчанию в `.env.example`: `sqlite:///notify.db`).
+
+```bash
+pip install -e ".[storage]"
+export NOTIFY_DATABASE_URL=sqlite:///notify.db     # Windows (PowerShell): $env:NOTIFY_DATABASE_URL="sqlite:///notify.db"
+alembic upgrade head      # применить все миграции к пустой или существующей БД
+alembic downgrade base    # откатить
+```
+
+Настройки воркера (`.env.example`): `WORKER_POLL_INTERVAL_SECONDS` (по умолчанию 1) и
+`WORKER_CONCURRENCY` (по умолчанию 4). Устройство хранилища и воркера: [ADR-0001](docs/adr/0001-background-worker.md),
+[ADR-0004](docs/adr/0004-repository-port.md).
+
 ## Разработка и тесты
 
 Нужен Python 3.12+.
