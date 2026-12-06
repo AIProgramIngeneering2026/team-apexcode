@@ -100,11 +100,15 @@ python -m venv .venv
 source .venv/bin/activate        # Windows (PowerShell): .venv\Scripts\Activate.ps1
 pip install -e ".[dev,storage,api]"
 
-pytest          # все тесты, одна команда
+pytest          # все тесты, branch coverage и порог из pyproject.toml
+pytest --cov-report=html  # HTML-отчёт в htmlcov/
 ruff check .    # линтер
+
 ```
 
 Доменное ядро (`src/notify/domain`, `src/notify/channels`) не импортирует веб-фреймворк, БД и HTTP-клиент; это проверяет `tests/test_architecture.py`. Он же следит за направлением зависимостей между слоями: `api` не импортирует `storage` и `worker` (репозиторий внедряется), `storage` не знает `api` и воркера.
+
+Подробнее об уровнях, критичных сценариях и соглашениях: [docs/testing.md](docs/testing.md).
 
 ## Документы проекта
 
