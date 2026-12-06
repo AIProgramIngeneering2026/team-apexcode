@@ -530,7 +530,7 @@ components:
           example:
             error:
               code: invalid_transition
-              message: "Cannot cancel notification in state 'sending'"
+              message: "Cannot move notification from 'sending' to 'cancelled'"
               details:
                 notification_id: "7b1f6f5e-2f4a-4a43-8f8e-6a1c2d3e4f50"
                 current_status: sending
