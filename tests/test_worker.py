@@ -1,7 +1,8 @@
 """Воркер: путь `list_accepted → claim → Dispatcher → finish` (ADR-0001).
 
 Репозиторий — SQL на файле во `tmp_path`, канал — `FakeChannel` из tests/domain/fakes.py,
-проход без фоновых потоков — `Worker.run_once()`.
+проход без фоновых потоков — `Worker.run_once()`. Фоновый цикл проверяют только тесты
+`start`/`stop`; потоки в них синхронизируются событиями, а не паузами.
 """
 
 import logging
@@ -9,12 +10,16 @@ import threading
 import time
 from datetime import timedelta
 
+import pytest
+
 from notify.domain.dispatcher import Dispatcher
 from notify.domain.failure import FailureReason as R
 from notify.domain.notification import NotificationStatus as S
 from notify.worker import LOOP_THREAD_NAME, Worker
 from tests.domain.fakes import FakeChannel, FakeRegistry, failed_result, ok_result
 from tests.storage.helpers import NOW, make_sql_repo, new_notification, to_state
+
+WAIT_SECONDS = 5.0
 
 
 def make_worker(repo, *channels: FakeChannel, **kwargs) -> Worker:
@@ -27,6 +32,20 @@ def accepted(repo, channel: str = "fake", key: str = "key-1", created_at=None) -
     return to_state(repo, "accepted", key=key, notification=notification)
 
 
+def wait_until(predicate, timeout: float = WAIT_SECONDS, interval: float = 0.02) -> bool:
+    """Ждёт, пока `predicate()` станет истинным; единственное место с опросом по времени."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
+
+
+def loop_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == LOOP_THREAD_NAME and t.is_alive()]
+
+
 class Delegating:
     """Обёртка над репозиторием: всё делегирует, нужные методы подменяются в подклассах."""
 
@@ -37,18 +56,41 @@ class Delegating:
         return getattr(self._inner, name)
 
 
-def loop_threads() -> list[threading.Thread]:
-    return [t for t in threading.enumerate() if t.name == LOOP_THREAD_NAME and t.is_alive()]
+class BlockingChannel(FakeChannel):
+    """Канал, который держит отправку, пока тест не разрешит (`release`)."""
+
+    def __init__(self, name: str = "fake") -> None:
+        super().__init__(name=name)
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def send(self, recipient, message, ctx):
+        self.started.set()
+        if not self.release.wait(timeout=WAIT_SECONDS):
+            raise TimeoutError("the test did not release the channel")
+        return super().send(recipient, message, ctx)
 
 
-def test_run_once_delivers_accepted_and_saves_attempts(tmp_path):
+class CrashingDispatcher:
+    def process(self, notification, ctx):
+        raise RuntimeError("dispatcher bug")
+
+
+# --- один проход: обычный путь и отказы ---
+
+
+def test_run_once_with_accepted_notification_delivers_it_and_saves_attempts(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     channel = FakeChannel(name="fake", result=ok_result())
     notification_id = accepted(repo)
 
-    assert make_worker(repo, channel).run_once() == 1
+    # Act
+    processed = make_worker(repo, channel).run_once()
 
+    # Assert
     got = repo.get(notification_id)
+    assert processed == 1
     assert (got.status, got.failure_reason) == (S.DELIVERED, None)
     assert repo.attempts(notification_id) == ok_result().attempts
     assert len(channel.calls) == 1
@@ -57,13 +99,16 @@ def test_run_once_delivers_accepted_and_saves_attempts(tmp_path):
     assert ctx.notification_id == notification_id and ctx.correlation_id
 
 
-def test_run_once_failure_result_becomes_failed_with_reason_and_attempts(tmp_path):
+def test_run_once_when_channel_fails_saves_failed_with_reason_and_attempts(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     result = failed_result(R.RECEIVER_ERROR, 503, "gave up")
     notification_id = accepted(repo)
 
+    # Act
     make_worker(repo, FakeChannel(name="fake", result=result)).run_once()
 
+    # Assert
     got = repo.get(notification_id)
     assert (got.status, got.failure_reason, got.failure_detail) == (
         S.FAILED,
@@ -73,54 +118,70 @@ def test_run_once_failure_result_becomes_failed_with_reason_and_attempts(tmp_pat
     assert repo.attempts(notification_id) == result.attempts
 
 
-def test_run_once_channel_exception_becomes_internal_error_and_next_is_processed(tmp_path):
+def test_run_once_when_channel_raises_fails_with_internal_error_and_processes_next(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     bad_id = accepted(repo, "bad", "key-1", NOW)
     good_id = accepted(repo, "good", "key-2", NOW + timedelta(seconds=1))
     bad = FakeChannel(name="bad", error=RuntimeError("boom"))
 
-    assert make_worker(repo, bad, FakeChannel(name="good")).run_once() == 2
+    # Act
+    processed = make_worker(repo, bad, FakeChannel(name="good")).run_once()
 
+    # Assert
     bad_result = repo.get(bad_id)
+    assert processed == 2
     assert (bad_result.status, bad_result.failure_reason) == (S.FAILED, R.INTERNAL_ERROR)
     assert repo.get(good_id).status is S.DELIVERED
 
 
-def test_run_once_channel_missing_from_registry_fails_with_internal_error(tmp_path):
+def test_run_once_when_channel_not_registered_fails_with_internal_error(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     notification_id = accepted(repo, "telegram")
 
+    # Act
     make_worker(repo, FakeChannel(name="other")).run_once()
 
+    # Assert
     got = repo.get(notification_id)
     assert (got.status, got.failure_reason) == (S.FAILED, R.INTERNAL_ERROR)
     assert got.failure_detail == "channel not registered"
 
 
-def test_run_once_does_not_send_cancelled_notification(tmp_path):
+def test_run_once_with_cancelled_notification_does_not_call_channel(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     channel = FakeChannel(name="fake")
     notification_id = accepted(repo)
     repo.cancel(notification_id)
 
-    assert make_worker(repo, channel).run_once() == 0
+    # Act
+    processed = make_worker(repo, channel).run_once()
 
+    # Assert
+    assert processed == 0
     assert channel.calls == []
     assert repo.get(notification_id).status is S.CANCELLED
 
 
-def test_run_once_twice_does_not_send_again(tmp_path):
-    """Н48: повторный проход не вызывает канал для уже доставленного."""
+def test_run_once_called_twice_calls_channel_only_once(tmp_path):
+    # Arrange: Н48, повторный проход не вызывает канал для уже доставленного
     _url, repo = make_sql_repo(tmp_path)
     channel = FakeChannel(name="fake")
     accepted(repo)
     worker = make_worker(repo, channel)
 
-    assert (worker.run_once(), worker.run_once()) == (1, 0)
+    # Act
+    passes = (worker.run_once(), worker.run_once())
+
+    # Assert
+    assert passes == (1, 0)
     assert len(channel.calls) == 1
 
 
-def test_run_once_skips_notification_claimed_by_someone_else(tmp_path):
+def test_run_once_when_notification_already_claimed_skips_it(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     channel = FakeChannel(name="fake")
     notification_id = accepted(repo)
@@ -131,12 +192,20 @@ def test_run_once_skips_notification_claimed_by_someone_else(tmp_path):
         def list_accepted(self, limit):
             return stale_queue
 
-    assert make_worker(StaleQueue(repo), channel).run_once() == 0
+    # Act
+    processed = make_worker(StaleQueue(repo), channel).run_once()
+
+    # Assert
+    assert processed == 0
     assert channel.calls == []
     assert repo.get(notification_id).status is S.SENDING
 
 
-def test_finish_false_is_logged_and_worker_continues(tmp_path, caplog):
+# --- сбои хранилища и диспетчера не останавливают воркер ---
+
+
+def test_run_once_when_finish_returns_false_logs_warning_and_continues(tmp_path, caplog):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     notification_id = accepted(repo)
 
@@ -144,16 +213,19 @@ def test_finish_false_is_logged_and_worker_continues(tmp_path, caplog):
         def finish(self, notification, attempts):
             return False  # например, восстановление уже перевело уведомление в failed
 
+    # Act
     with caplog.at_level(logging.WARNING, logger="notify.worker"):
         processed = make_worker(FinishLost(repo), FakeChannel(name="fake")).run_once()
 
+    # Assert
     assert processed == 1
     assert any(
         notification_id in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records
     )
 
 
-def test_repository_error_does_not_stop_worker(tmp_path, caplog):
+def test_run_once_when_claim_fails_for_one_notification_processes_the_others(tmp_path, caplog):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     first = accepted(repo, "fake", "key-1", NOW)
     second = accepted(repo, "fake", "key-2", NOW + timedelta(seconds=1))
@@ -164,54 +236,218 @@ def test_repository_error_does_not_stop_worker(tmp_path, caplog):
                 raise RuntimeError("database is down")
             return self._inner.claim(notification_id)
 
+    # Act
     with caplog.at_level(logging.ERROR, logger="notify.worker"):
         processed = make_worker(ClaimFails(repo), FakeChannel(name="fake")).run_once()
 
+    # Assert
     assert processed == 1
     assert repo.get(second).status is S.DELIVERED
     assert repo.get(first).status is S.ACCEPTED  # останется в очереди до следующего прохода
     assert any(first in r.getMessage() for r in caplog.records)
 
 
-def test_queue_read_error_is_logged_and_does_not_raise(tmp_path, caplog):
+def test_run_once_when_queue_read_fails_logs_error_and_returns_zero(tmp_path, caplog):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
 
     class QueueFails(Delegating):
         def list_accepted(self, limit):
             raise RuntimeError("database is down")
 
+    # Act
     with caplog.at_level(logging.ERROR, logger="notify.worker"):
-        assert make_worker(QueueFails(repo)).run_once() == 0
+        processed = make_worker(QueueFails(repo)).run_once()
+
+    # Assert
+    assert processed == 0
     assert caplog.records
 
 
-def test_in_flight_limit_is_respected(tmp_path):
+def test_run_once_when_dispatcher_raises_leaves_notification_sending_and_logs_error(
+    tmp_path, caplog
+):
+    # Arrange: сбой в самом Dispatcher (а не в канале) не должен ронять воркер;
+    # зависшее `sending` позже переведёт в `interrupted` восстановление (практика 6)
+    _url, repo = make_sql_repo(tmp_path)
+    notification_id = accepted(repo)
+    worker = Worker(repo, CrashingDispatcher(), concurrency=2)
+
+    # Act
+    with caplog.at_level(logging.ERROR, logger="notify.worker"):
+        processed = worker.run_once()
+
+    # Assert
+    assert processed == 0
+    assert repo.get(notification_id).status is S.SENDING
+    assert any(notification_id in r.getMessage() for r in caplog.records)
+
+
+# --- лимиты параллельности и размера пачки ---
+
+
+def test_run_once_processes_at_most_concurrency_notifications_per_pass(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     for index in range(5):
         accepted(repo, key=f"key-{index}", created_at=NOW + timedelta(seconds=index))
     worker = make_worker(repo, FakeChannel(name="fake"), concurrency=2)
 
-    assert worker.run_once() == 2  # за один проход не больше `concurrency`
-    assert worker.run_once() == 2
-    assert worker.run_once() == 1
+    # Act
+    passes = [worker.run_once(), worker.run_once(), worker.run_once()]
+
+    # Assert
+    assert passes == [2, 2, 1]
 
 
-def test_start_picks_up_new_notification_and_stop_ends_the_loop(tmp_path):
+def test_run_once_with_batch_size_one_takes_one_notification_per_pass(tmp_path):
+    # Arrange
+    _url, repo = make_sql_repo(tmp_path)
+    for index in range(3):
+        accepted(repo, key=f"key-{index}", created_at=NOW + timedelta(seconds=index))
+    worker = make_worker(repo, FakeChannel(name="fake"), concurrency=4, batch_size=1)
+
+    # Act
+    passes = [worker.run_once() for _ in range(4)]
+
+    # Assert
+    assert passes == [1, 1, 1, 0]
+
+
+def test_run_once_when_all_slots_are_busy_does_not_start_another_send(tmp_path):
+    # Arrange: единственный слот занят зависшей отправкой
+    _url, repo = make_sql_repo(tmp_path)
+    channel = BlockingChannel()
+    first_id = accepted(repo, key="key-1", created_at=NOW)
+    second_id = accepted(repo, key="key-2", created_at=NOW + timedelta(seconds=1))
+    worker = make_worker(repo, channel, concurrency=1)
+    first_pass: list[int] = []
+    first = threading.Thread(target=lambda: first_pass.append(worker.run_once()))
+
+    # Act
+    first.start()
+    try:
+        assert channel.started.wait(timeout=WAIT_SECONDS)
+        second_pass = worker.run_once()
+    finally:
+        channel.release.set()
+        first.join(timeout=WAIT_SECONDS)
+
+    # Assert
+    assert second_pass == 0
+    assert first_pass == [1]
+    assert len(channel.calls) == 1
+    assert repo.get(first_id).status is S.DELIVERED
+    assert repo.get(second_id).status is S.ACCEPTED
+
+
+# --- конструктор ---
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"poll_interval": 0}, {"poll_interval": -1}, {"concurrency": 0}, {"batch_size": 0}],
+    ids=["poll-0", "poll-negative", "concurrency-0", "batch-0"],
+)
+def test_constructor_with_non_positive_setting_raises_value_error(kwargs):
+    # Act / Assert
+    with pytest.raises(ValueError):
+        Worker(object(), Dispatcher(FakeRegistry()), **kwargs)
+
+
+# --- фоновый цикл: start / stop ---
+
+
+def test_stop_without_start_does_nothing():
+    # Arrange
+    worker = Worker(object(), Dispatcher(FakeRegistry()))
+
+    # Act
+    worker.stop()
+
+    # Assert
+    assert loop_threads() == []
+
+
+def test_start_picks_up_notification_created_later_and_stop_ends_the_loop(tmp_path):
+    # Arrange
     _url, repo = make_sql_repo(tmp_path)
     channel = FakeChannel(name="fake")
     worker = make_worker(repo, channel, poll_interval=0.01)
 
+    # Act
     worker.start()
     worker.start()  # повторный запуск не создаёт второй цикл
     try:
         assert len(loop_threads()) == 1
         notification_id = accepted(repo)  # создано уже после старта
-        deadline = time.monotonic() + 5
-        while repo.get(notification_id).status is not S.DELIVERED and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert repo.get(notification_id).status is S.DELIVERED
+        delivered = wait_until(lambda: repo.get(notification_id).status is S.DELIVERED)
     finally:
         worker.stop()
 
+    # Assert
+    assert delivered
     assert loop_threads() == []
     assert len(channel.calls) == 1
+
+
+def test_stop_called_twice_does_not_raise(tmp_path):
+    # Arrange
+    _url, repo = make_sql_repo(tmp_path)
+    worker = make_worker(repo, FakeChannel(name="fake"), poll_interval=0.01)
+    worker.start()
+
+    # Act
+    worker.stop()
+    worker.stop()
+
+    # Assert
+    assert loop_threads() == []
+
+
+def test_start_after_stop_runs_the_loop_again(tmp_path):
+    # Arrange
+    _url, repo = make_sql_repo(tmp_path)
+    channel = FakeChannel(name="fake")
+    worker = make_worker(repo, channel, poll_interval=0.01)
+    worker.start()
+    worker.stop()
+
+    # Act
+    worker.start()
+    try:
+        notification_id = accepted(repo)
+        delivered = wait_until(lambda: repo.get(notification_id).status is S.DELIVERED)
+    finally:
+        worker.stop()
+
+    # Assert
+    assert delivered
+    assert loop_threads() == []
+
+
+def test_stop_while_send_is_in_progress_waits_for_it_to_finish(tmp_path):
+    # Arrange
+    _url, repo = make_sql_repo(tmp_path)
+    channel = BlockingChannel()
+    notification_id = accepted(repo)
+    worker = make_worker(repo, channel, poll_interval=0.01)
+    stopper = threading.Thread(target=worker.stop)
+    worker.start()
+
+    # Act
+    try:
+        assert channel.started.wait(timeout=WAIT_SECONDS)
+        stopper.start()
+        stopper.join(timeout=0.2)
+        still_waiting = stopper.is_alive()  # stop() не вернулся: отправка ещё идёт
+    finally:
+        channel.release.set()
+        if stopper.ident is not None:
+            stopper.join(timeout=WAIT_SECONDS)
+        worker.stop()
+
+    # Assert
+    assert still_waiting
+    assert repo.get(notification_id).status is S.DELIVERED
+    assert loop_threads() == []

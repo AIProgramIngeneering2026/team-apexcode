@@ -33,11 +33,13 @@ class LogCollector(logging.Handler):
 
 
 def make_log_channel() -> tuple[LogChannel, LogCollector]:
-    logger = logging.getLogger("test.core_integration.log")
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
+    """Канал с собственным логгером: он не зарегистрирован в `logging`.
+
+    Так тесты не меняют глобальное состояние и не влияют друг на друга.
+    """
+    logger = logging.Logger("test.core_integration.log", level=logging.INFO)
     collector = LogCollector()
-    logger.handlers = [collector]
+    logger.addHandler(collector)
     return LogChannel(logger), collector
 
 
@@ -53,9 +55,14 @@ def process(registry: Registry, channel: str, recipient: str, message: str = "He
 # --- обычный путь через реальные каналы ---
 
 
-def test_log_channel_delivers_through_registry_and_dispatcher():
+def test_process_through_registry_with_log_channel_delivers_and_logs_message():
+    # Arrange
     log_channel, collector = make_log_channel()
+
+    # Act
     notification, result = process(Registry([log_channel]), "log", "ops-team", "Сборка готова")
+
+    # Assert
     assert notification.status is S.DELIVERED
     assert len(result.attempts) == 1
     record = collector.records[0]
@@ -64,9 +71,14 @@ def test_log_channel_delivers_through_registry_and_dispatcher():
     assert record.correlation_id == "corr-1"
 
 
-def test_webhook_delivers_and_sends_ids_in_headers():
+def test_process_through_registry_with_webhook_delivers_and_sends_ids_in_headers():
+    # Arrange
     sender = FakeSender([200])
+
+    # Act
     notification, _ = process(Registry([WebhookChannel(sender)]), "webhook", URL)
+
+    # Assert
     assert notification.status is S.DELIVERED
     headers = sender.calls[0]["headers"]
     assert headers["X-Notification-Id"] == notification.id
@@ -86,9 +98,16 @@ def test_webhook_delivers_and_sends_ids_in_headers():
         ([R.TIMEOUT, 503, 503], S.FAILED, R.RECEIVER_ERROR, 3),
     ],
 )
-def test_webhook_outcomes_become_notification_states(outcomes, status, reason, attempts):
+def test_process_with_webhook_outcome_gives_expected_status_reason_and_attempts(
+    outcomes, status, reason, attempts
+):
+    # Arrange
     registry = Registry([WebhookChannel(FakeSender(outcomes))])
+
+    # Act
     notification, result = process(registry, "webhook", URL)
+
+    # Assert
     assert notification.status is status
     assert notification.failure_reason is reason
     assert len(result.attempts) == attempts
@@ -97,22 +116,32 @@ def test_webhook_outcomes_become_notification_states(outcomes, status, reason, a
 # --- падение Tool и пропавший канал ---
 
 
-def test_sender_crash_becomes_internal_error_and_next_notification_is_processed():
+def test_process_when_sender_crashes_sets_internal_error_and_next_one_is_delivered():
+    # Arrange
     class CrashingSender:
         def send(self, url, json_body, headers):
             raise ConnectionError("socket exploded")
 
     log_channel, _ = make_log_channel()
     registry = Registry([WebhookChannel(CrashingSender()), log_channel])
+
+    # Act
     crashed, _ = process(registry, "webhook", URL)
     after, _ = process(registry, "log", "ops-team")
+
+    # Assert
     assert (crashed.status, crashed.failure_reason) == (S.FAILED, R.INTERNAL_ERROR)
     assert after.status is S.DELIVERED
 
 
-def test_channel_missing_from_registry_fails_with_internal_error():
+def test_process_when_channel_not_registered_fails_with_internal_error_and_no_log_record():
+    # Arrange
     log_channel, collector = make_log_channel()
+
+    # Act
     notification, result = process(Registry([log_channel]), "telegram", "@ivan")
+
+    # Assert
     assert notification.status is S.FAILED
     assert notification.failure_reason is R.INTERNAL_ERROR
     assert notification.failure_detail == "channel not registered"
@@ -120,19 +149,26 @@ def test_channel_missing_from_registry_fails_with_internal_error():
     assert collector.records == []
 
 
-def test_invalid_params_at_send_time_become_failed_invalid_params():
-    # защитная проверка в send: API такой запрос отклонил бы ещё при создании
+def test_process_with_invalid_params_at_send_time_fails_with_invalid_params():
+    # Arrange: защитная проверка в send, API такой запрос отклонил бы ещё при создании
     log_channel, collector = make_log_channel()
+
+    # Act
     notification, result = process(Registry([log_channel]), "log", "")
+
+    # Assert
     assert (notification.status, notification.failure_reason) == (S.FAILED, R.INVALID_PARAMS)
     assert result.attempts == ()
     assert collector.records == []
 
 
-def test_second_processing_does_not_send_again():
+def test_process_second_time_raises_invalid_transition_and_sends_only_once():
+    # Arrange
     log_channel, collector = make_log_channel()
     registry = Registry([log_channel])
     notification, _ = process(registry, "log", "ops-team")
+
+    # Act / Assert
     with pytest.raises(InvalidTransition):
         Dispatcher(registry).process(notification, SendContext(notification.id, "corr-2"))
     assert len(collector.records) == 1
@@ -141,9 +177,14 @@ def test_second_processing_does_not_send_again():
 # --- новый канал без правки Dispatcher ---
 
 
-def test_new_channel_is_added_by_registration_only():
+def test_process_with_channel_added_only_by_registration_delivers():
+    # Arrange
     sms = FakeChannel(name="sms")
+
+    # Act
     notification, _ = process(Registry([sms]), "sms", "+37060000000")
+
+    # Assert
     assert notification.status is S.DELIVERED
     assert len(sms.calls) == 1
 
@@ -151,9 +192,12 @@ def test_new_channel_is_added_by_registration_only():
 # --- ошибки при создании: неизвестный канал и неверные параметры с указанием поля ---
 
 
-def test_unknown_channel_error_lists_available_channels():
+def test_get_unknown_channel_from_real_registry_lists_available_channels():
+    # Arrange
     log_channel, _ = make_log_channel()
     registry = Registry([log_channel, WebhookChannel(FakeSender())])
+
+    # Act / Assert
     with pytest.raises(UnknownChannel) as error:
         registry.get("fax")
     assert error.value.code == "unknown_channel"
@@ -174,9 +218,12 @@ def test_unknown_channel_error_lists_available_channels():
         ("webhook", "not a url", "", {"recipient", "message"}),
     ],
 )
-def test_invalid_params_error_names_the_bad_fields(channel, recipient, message, fields):
+def test_ensure_valid_with_bad_params_names_the_bad_fields(channel, recipient, message, fields):
+    # Arrange
     log_channel, _ = make_log_channel()
     registry = Registry([log_channel, WebhookChannel(FakeSender())])
+
+    # Act / Assert
     with pytest.raises(InvalidParams) as error:
         registry.get(channel).ensure_valid(recipient, message)
     assert error.value.code == "invalid_params"

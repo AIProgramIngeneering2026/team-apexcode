@@ -64,7 +64,7 @@ class Channel(ABC):
     def validate(self, recipient: str, message: str) -> list[FieldError]:
         """Проверка параметров без побочных эффектов и без сети."""
         errors = []
-        if not message or len(message) > self.max_message_length:
+        if not isinstance(message, str) or not message or len(message) > self.max_message_length:
             errors.append(FieldError("message", f"must be 1..{self.max_message_length} characters"))
         errors.extend(self.validate_recipient(recipient))
         return errors
@@ -165,6 +165,7 @@ class Channel(ABC):
 | `5xx` | да | `receiver_error` |
 | Timeout (подключение, ответ или общий) | да | `timeout` |
 | Соединение разорвано, ответ не HTTP, ответ больше лимита | да | `bad_response` |
+| Код вне `200–599` (информационный `1xx`, `600` и выше) | да | `bad_response` |
 
 Известное ограничение: адреса внутренней сети (SSRF) не блокируются, см. раздел «Чего в системе нет» в README.
 

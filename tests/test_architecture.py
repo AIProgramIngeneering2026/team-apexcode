@@ -13,7 +13,7 @@ FORBIDDEN = {
     "fastapi", "starlette", "flask", "django", "aiohttp", "uvicorn",
     # БД и ORM
     "sqlalchemy", "alembic", "sqlite3", "psycopg", "psycopg2", "asyncpg", "pymysql",
-    # HTTP-клиенты: реальный адаптер живчёт вне ядра, за портом HttpSender
+    # HTTP-клиенты: реальный адаптер живёт вне ядра, за портом HttpSender
     "httpx", "requests", "urllib3",
 }  # fmt: skip
 
