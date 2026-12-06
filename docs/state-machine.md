@@ -87,7 +87,7 @@ stateDiagram-v2
 {
   "error": {
     "code": "invalid_transition",
-    "message": "Cannot cancel notification in state 'sending'",
+    "message": "Cannot move notification from 'sending' to 'cancelled'",
     "details": {
       "notification_id": "<id>",
       "current_status": "sending",
