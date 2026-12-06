@@ -77,7 +77,7 @@ class Channel(ABC):
     def validate(self, recipient: str, message: str) -> list[FieldError]:
         """Проверка параметров без побочных эффектов и без сети."""
         errors: list[FieldError] = []
-        if not message or len(message) > self.max_message_length:
+        if not isinstance(message, str) or not message or len(message) > self.max_message_length:
             errors.append(FieldError("message", f"must be 1..{self.max_message_length} characters"))
         errors.extend(self.validate_recipient(recipient))
         return errors

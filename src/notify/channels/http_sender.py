@@ -62,8 +62,9 @@ class FakeSender:
     """Детерминированная подмена HttpSender без реальной сети и задержек.
 
     Передаваемые outcomes — результаты последовательных попыток:
-    HTTP-код либо причина транспортной ошибки. Повторяет 5xx и транспортные
-    ошибки максимум два раза; 2xx завершают отправку успешно, 3xx/4xx — сразу.
+    HTTP-код либо причина транспортной ошибки. Повторяет 5xx, транспортные ошибки
+    и коды вне 100–599 (причина `bad_response`) максимум два раза; 2xx завершают
+    отправку успешно, 3xx/4xx — сразу.
     """
 
     def __init__(
@@ -95,8 +96,11 @@ class FakeSender:
                     break
                 if 300 <= outcome < 500:
                     reason = FailureReason.REJECTED_BY_RECEIVER
-                else:
+                elif 500 <= outcome < 600:
                     reason = FailureReason.RECEIVER_ERROR
+                else:
+                    # 1xx и коды вне 100–599 в контракте не описаны как «ответ получателя»
+                    reason = FailureReason.BAD_RESPONSE
             else:
                 status_code = None
                 reason = outcome

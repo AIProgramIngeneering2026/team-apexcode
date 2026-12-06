@@ -45,7 +45,7 @@ def _openapi_to_jsonschema(node: Any) -> Any:
 
 
 def _validate_against(contract: dict, schema_name: str, instance: Any) -> None:
-    """Валидирует instance против components.schemas[schema_name] с резолвом $ref по всему контракту."""
+    """Валидирует instance против components.schemas[schema_name] (резолв $ref по контракту)."""
     root = _openapi_to_jsonschema(dict(contract))
     root["$ref"] = f"#/components/schemas/{schema_name}"
     validator_cls = validator_for(root)
