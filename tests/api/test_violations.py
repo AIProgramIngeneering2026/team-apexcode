@@ -7,7 +7,9 @@ import uuid
 
 import pytest
 
-from tests.api.helpers import KEY, assert_error, post_notification, valid_body
+from notify.domain.dispatcher import Dispatcher
+from notify.worker import Worker
+from tests.api.helpers import assert_error, post_notification, valid_body
 
 
 def test_n40_unknown_and_malformed_id_give_same_404_and_ids_are_uuid4(client):
@@ -120,9 +122,6 @@ def test_n47_parallel_double_click_creates_one_notification(client, repo):
 def test_n48_repeat_after_delivery_does_not_send_again(client, sender, repo, registry):
     """После delivered повтор POST с тем же ключом → 200 и `len(sender.calls) == 1`;
     повторная отмена → 409 invalid_transition."""
-    from notify.domain.dispatcher import Dispatcher
-    from notify.worker import Worker
-
     created = post_notification(client).json()
     Worker(repo, Dispatcher(registry), poll_interval=0.01).run_once()
     assert len(sender.calls) == 1

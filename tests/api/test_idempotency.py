@@ -24,8 +24,9 @@ def test_repeat_returns_current_state_not_initial(client, repo):
     assert repo.claim(created["id"]) is not None
     claimed = repo.get(created["id"])
     claimed.deliver()
-    from notify.domain.channel import Attempt
     from datetime import UTC, datetime
+
+    from notify.domain.channel import Attempt
 
     assert repo.finish(claimed, (Attempt(datetime.now(UTC), 1, True, 200, None),))
 

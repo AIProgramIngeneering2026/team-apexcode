@@ -2,7 +2,9 @@
 
 import uuid
 
-from tests.api.helpers import KEY, assert_error, post_notification, valid_body
+from notify.domain.dispatcher import Dispatcher
+from notify.worker import Worker
+from tests.api.helpers import post_notification
 
 
 def test_create_returns_201_with_accepted_notification(client):
@@ -32,9 +34,6 @@ def test_get_returns_notification_with_empty_attempts(client):
 
 def test_full_path_create_process_get_result(client, repo, registry):
     """создать → Worker.run_once() → GET: delivered и одна успешная попытка."""
-    from notify.domain.dispatcher import Dispatcher
-    from notify.worker import Worker
-
     created = post_notification(client).json()
     worker = Worker(repo, Dispatcher(registry), poll_interval=0.01)
     assert worker.run_once() == 1
@@ -54,9 +53,6 @@ def test_full_path_create_process_get_result(client, repo, registry):
 
 def test_get_failed_shows_reason_and_attempts(client, repo, registry, sender):
     """FakeSender([503]) → failed/receiver_error, три попытки, без тела ответа."""
-    from notify.domain.dispatcher import Dispatcher
-    from notify.worker import Worker
-
     sender._outcomes = (503,)
     created = post_notification(client).json()
     Worker(repo, Dispatcher(registry), poll_interval=0.01).run_once()
@@ -98,9 +94,6 @@ def test_list_default_limit_is_50_and_newest_first(client):
 
 
 def test_cancel_accepted_returns_200_and_channel_is_not_called(client, sender):
-    from notify.domain.dispatcher import Dispatcher
-    from notify.worker import Worker
-
     created = post_notification(client).json()
     response = client.post(f"/notifications/{created['id']}/cancel")
     assert response.status_code == 200, response.text

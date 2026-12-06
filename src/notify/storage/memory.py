@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from threading import RLock
+
 from notify.domain.channel import Attempt
 from notify.domain.errors import IdempotencyKeyConflict, NotificationNotFound
 from notify.domain.notification import Notification, NotificationStatus
@@ -23,11 +24,21 @@ class InMemoryNotificationRepository:
 
     @staticmethod
     def _copy(n: Notification) -> Notification:
-        return Notification(id=n.id, channel=n.channel, recipient=n.recipient, message=n.message,
-            status=n.status, failure_reason=n.failure_reason, failure_detail=n.failure_detail,
-            created_at=n.created_at, updated_at=n.updated_at)
+        return Notification(
+            id=n.id,
+            channel=n.channel,
+            recipient=n.recipient,
+            message=n.message,
+            status=n.status,
+            failure_reason=n.failure_reason,
+            failure_detail=n.failure_detail,
+            created_at=n.created_at,
+            updated_at=n.updated_at,
+        )
 
-    def create(self, notification: Notification, idempotency_key: str, request_hash: str) -> CreateResult:
+    def create(
+        self, notification: Notification, idempotency_key: str, request_hash: str
+    ) -> CreateResult:
         with self._lock:
             previous = self._by_key.get(idempotency_key)
             if previous:
@@ -48,14 +59,16 @@ class InMemoryNotificationRepository:
         with self._lock:
             return tuple(self._attempts.get(notification_id, ()))
 
-    def list(self, status: NotificationStatus | None, limit: int, offset: int) -> tuple[list[Notification], int]:
+    def list(
+        self, status: NotificationStatus | None, limit: int, offset: int
+    ) -> tuple[list[Notification], int]:
         with self._lock:
             values = list(self._by_id.values())
             if status is not None:
                 values = [n for n in values if n.status == status]
             values.reverse()
             total = len(values)
-            return [self._copy(n) for n in values[offset:offset + limit]], total
+            return [self._copy(n) for n in values[offset : offset + limit]], total
 
     def cancel(self, notification_id: str) -> Notification:
         with self._lock:
@@ -69,7 +82,12 @@ class InMemoryNotificationRepository:
 
     def list_accepted(self, limit: int) -> list[Notification]:
         with self._lock:
-            return [self._copy(n) for n in self._by_id.values() if n.status == NotificationStatus.ACCEPTED][:limit]
+            accepted = [
+                self._copy(n)
+                for n in self._by_id.values()
+                if n.status == NotificationStatus.ACCEPTED
+            ]
+            return accepted[:limit]
 
     def claim(self, notification_id: str) -> Notification | None:
         with self._lock:

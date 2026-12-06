@@ -11,7 +11,7 @@ from notify.domain.dispatcher import Dispatcher
 from notify.storage.migrate import upgrade
 from notify.storage.sql import SqlNotificationRepository, create_sqlite_engine
 from notify.worker import Worker
-from tests.api.helpers import KEY, assert_error, valid_body
+from tests.api.helpers import KEY, valid_body
 from tests.storage.helpers import db_url
 
 

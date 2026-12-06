@@ -3,7 +3,6 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-
 from fastapi.testclient import TestClient
 
 from notify.storage.sql import SqlNotificationRepository
@@ -171,6 +170,7 @@ def test_fresh_database_is_migrated_before_app_use(tmp_path):
 
 def test_database_without_migrations_fails_without_creating_schema(tmp_path):
     from sqlalchemy import inspect
+
     from notify.api.app import create_app
     from notify.channels.log import LogChannel
     from notify.channels.registry import Registry

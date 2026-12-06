@@ -9,25 +9,41 @@
 
 import logging
 from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
-from notify.domain.errors import (NotifyError, UnknownChannel, InvalidParams, InvalidTransition,
-    NotificationNotFound, IdempotencyKeyConflict)
+
+from notify.domain.errors import (
+    IdempotencyKeyConflict,
+    InvalidParams,
+    InvalidTransition,
+    NotificationNotFound,
+    NotifyError,
+    UnknownChannel,
+)
 
 logger = logging.getLogger(__name__)
-STATUS_BY_CODE = {"bad_request":400,"missing_idempotency_key":400,"not_found":404,
- "method_not_allowed":405,"idempotency_key_conflict":409,"invalid_transition":409,
- "payload_too_large":413,"unknown_channel":422,"invalid_params":422,"internal_error":500}
+
+STATUS_BY_CODE = {
+    "bad_request": 400,
+    "missing_idempotency_key": 400,
+    "not_found": 404,
+    "method_not_allowed": 405,
+    "idempotency_key_conflict": 409,
+    "invalid_transition": 409,
+    "payload_too_large": 413,
+    "unknown_channel": 422,
+    "invalid_params": 422,
+    "internal_error": 500,
+}
 
 
 class ApiError(Exception):
     """Ошибка уровня API (формат запроса, заголовки). Ошибки ядра переводит handler ниже."""
 
-    def __init__(
-        self, code: str, message: str, details: dict[str, Any] | None = None
-    ) -> None:
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
         self.code = code
         self.status = STATUS_BY_CODE[code]
         self.message = message
@@ -48,11 +64,43 @@ def error_body(
     }
 
 
+def _correlation_headers(correlation_id: str) -> dict[str, str] | None:
+    return {"X-Correlation-ID": correlation_id} if correlation_id else None
+
+
+def _domain_details(exc: NotifyError) -> dict[str, Any]:
+    """Контекст ошибки ядра для поля `details`; значений из запроса здесь нет."""
+    if isinstance(exc, UnknownChannel):
+        return {"channel": exc.channel, "available": list(exc.available)}
+    if isinstance(exc, InvalidParams):
+        return {"fields": [{"field": f.field, "problem": f.problem} for f in exc.fields]}
+    if isinstance(exc, InvalidTransition):
+        return {
+            "notification_id": exc.notification_id,
+            "current_status": exc.current_status,
+            "requested_status": exc.requested_status,
+        }
+    if isinstance(exc, NotificationNotFound):
+        return {"notification_id": exc.notification_id}
+    if isinstance(exc, IdempotencyKeyConflict):
+        return {"header": "Idempotency-Key"}
+    return {}
+
+
 def register_error_handlers(app: FastAPI) -> None:
-    def response(request: Request, code: str, message: str, details: dict[str, Any] | None = None, status: int | None = None):
-        cid = getattr(request.state, "correlation_id", "")
-        return JSONResponse(error_body(code,message,details or {},cid), status_code=status or STATUS_BY_CODE[code],
-                            headers={"X-Correlation-ID":cid} if cid else None)
+    def response(
+        request: Request,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+        status: int | None = None,
+    ) -> JSONResponse:
+        correlation_id = getattr(request.state, "correlation_id", "")
+        return JSONResponse(
+            error_body(code, message, details or {}, correlation_id),
+            status_code=status or STATUS_BY_CODE[code],
+            headers=_correlation_headers(correlation_id),
+        )
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
@@ -60,41 +108,36 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(NotifyError)
     async def domain_error(request: Request, exc: NotifyError):
-        if isinstance(exc, UnknownChannel):
-            details={"channel":exc.channel,"available":list(exc.available)}
-        elif isinstance(exc, InvalidParams):
-            details={"fields":[{"field":f.field,"problem":f.problem} for f in exc.fields]}
-        elif isinstance(exc, InvalidTransition):
-            details={"notification_id":exc.notification_id,"current_status":exc.current_status,"requested_status":exc.requested_status}
-        elif isinstance(exc, NotificationNotFound):
-            details={"notification_id":exc.notification_id}
-        elif isinstance(exc, IdempotencyKeyConflict):
-            details={"header":"Idempotency-Key"}
-        else:
-            details={}
-        return response(request, exc.code, str(exc), details)
+        return response(request, exc.code, str(exc), _domain_details(exc))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        fields=[]
+        fields = []
         for err in exc.errors():
-            loc=err.get("loc",())
-            field=str(loc[-1]) if loc else "request"
-            fields.append({"field":field,"problem":"invalid or missing value"})
-        return response(request,"invalid_params","Request parameters are invalid",{"fields":fields})
+            location = err.get("loc", ())
+            field = str(location[-1]) if location else "request"
+            fields.append({"field": field, "problem": "invalid or missing value"})
+        return response(
+            request, "invalid_params", "Request parameters are invalid", {"fields": fields}
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
         if exc.status_code == 404:
-            return response(request,"not_found","Resource not found",{})
+            return response(request, "not_found", "Resource not found", {})
         if exc.status_code == 405:
-            return response(request,"method_not_allowed","Method not allowed",{},405)
-        return response(request,"bad_request" if exc.status_code < 500 else "internal_error",
-                        "Request failed" if exc.status_code < 500 else "Internal server error",{},exc.status_code)
+            return response(request, "method_not_allowed", "Method not allowed", {}, 405)
+        if exc.status_code < 500:
+            return response(request, "bad_request", "Request failed", {}, exc.status_code)
+        return response(
+            request, "internal_error", "Internal server error", {}, exc.status_code
+        )
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
         logger.error("unhandled API exception: %s", type(exc).__name__)
-        cid=getattr(request.state,"correlation_id","")
-        body=error_body("internal_error","Internal server error",{},cid)
-        return JSONResponse(body,status_code=500,headers={"X-Correlation-ID":cid} if cid else None)
+        correlation_id = getattr(request.state, "correlation_id", "")
+        body = error_body("internal_error", "Internal server error", {}, correlation_id)
+        return JSONResponse(
+            body, status_code=500, headers=_correlation_headers(correlation_id)
+        )
