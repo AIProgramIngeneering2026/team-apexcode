@@ -106,6 +106,21 @@ def test_http_send_result_detail_describes_last_attempt_without_response_body(
     assert result.detail == expected_detail
 
 
+def test_http_send_result_detail_prefers_note_on_failure_and_is_none_on_success():
+    # Arrange
+    failed = FakeSender([503]).send(URL, {}, {})
+    delivered = FakeSender([200]).send(URL, {}, {})
+
+    # Act
+    with_note = HttpSendResult(failed.attempts, note="HTTP 200: header is missing")
+    ok_with_note = HttpSendResult(delivered.attempts, note="ignored")
+
+    # Assert
+    assert with_note.detail == "HTTP 200: header is missing"
+    assert ok_with_note.detail is None
+    assert HttpSendResult(failed.attempts).detail == "HTTP 503"
+
+
 def test_http_send_result_is_immutable():
     # Arrange
     result = FakeSender([200]).send(URL, {}, {})

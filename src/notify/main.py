@@ -1,8 +1,9 @@
-"""Сборка сервиса: SQL-репозиторий, реестр каналов, воркер, API.
+"""Сборка сервиса: SQL-репозиторий, реестр каналов, HTTP-адаптер, воркер, API.
 
 Запуск: `uvicorn notify.main:create --factory --port 8000`. Схему БД создают миграции
-(`alembic upgrade head`), приложение таблиц не создаёт. Реальный httpx-адаптер — практика 6,
-webhook отправляется через `HttpxSender` с проверкой ACK.
+(`alembic upgrade head`), приложение таблиц не создаёт. Webhook отправляет `HttpxSender`
+с проверкой подтверждения получателя (`check_ack_body`); его таймауты и повторы задаются
+переменными HTTP_* (см. .env.example).
 """
 
 import os
@@ -27,7 +28,14 @@ def create() -> FastAPI:
 
     url = os.environ.get("NOTIFY_DATABASE_URL", "sqlite:///notify.db")
     repo = SqlNotificationRepository(create_sqlite_engine(url))
-    registry = Registry([LogChannel(), WebhookChannel(HttpxSender(body_check=check_ack_body))])
+    sender = HttpxSender(
+        attempt_timeout=float(os.environ.get("HTTP_ATTEMPT_TIMEOUT_SECONDS", "5")),
+        max_attempts=int(os.environ.get("HTTP_MAX_ATTEMPTS", "3")),
+        retry_pause=float(os.environ.get("HTTP_RETRY_PAUSE_SECONDS", "1")),
+        total_deadline=float(os.environ.get("HTTP_TOTAL_DEADLINE_SECONDS", "17")),
+        body_check=check_ack_body,
+    )
+    registry = Registry([LogChannel(), WebhookChannel(sender)])
     worker = Worker(
         repo,
         Dispatcher(registry),
