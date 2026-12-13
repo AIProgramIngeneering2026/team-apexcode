@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Notify: сервис уведомлений (учебный проект)"
 requires-python = ">=3.12"
 # Доменное ядро не имеет внешних зависимостей. FastAPI, SQLAlchemy, httpx живут в отдельных
-# группах (`api`, `storage`; httpx-адаптер добавится на практике 6), не в ядре.
+# группах (`api`, `storage`), не в доменном ядре.
 dependencies = []
 
 [project.optional-dependencies]
@@ -34,6 +34,7 @@ packages = ["src/notify"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["external: tests against the local fake HTTP receiver"]
 pythonpath = ["src"]
 addopts = "--cov --cov-report=term-missing:skip-covered"
 
