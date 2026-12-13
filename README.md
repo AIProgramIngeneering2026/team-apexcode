@@ -91,6 +91,12 @@ alembic downgrade base    # откатить
 `WORKER_CONCURRENCY` (по умолчанию 4). Устройство хранилища и воркера: [ADR-0001](docs/adr/0001-background-worker.md),
 [ADR-0004](docs/adr/0004-repository-port.md).
 
+Настройки отправки webhook (`.env.example`; адаптер `src/notify/adapters/httpx_sender.py`):
+`HTTP_ATTEMPT_TIMEOUT_SECONDS` (5 — ожидание одной попытки), `HTTP_MAX_ATTEMPTS` (3),
+`HTTP_RETRY_PAUSE_SECONDS` (1) и `HTTP_TOTAL_DEADLINE_SECONDS` (17 — предел на всю отправку).
+Получатель должен подтверждать приём: `200`, `Content-Type: application/json` и заголовок
+`X-Notification-Id` с id из запроса ([ADR-0005](docs/adr/0005-webhook-receiver-contract.md)).
+
 ## Разработка и тесты
 
 Нужен Python 3.12+.
@@ -98,7 +104,7 @@ alembic downgrade base    # откатить
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows (PowerShell): .venv\Scripts\Activate.ps1
-pip install -e ".[dev,storage,api]"
+pip install -e ".[dev,storage,api,adapters]"
 
 pytest          # все тесты, branch coverage и порог из pyproject.toml
 pytest --cov-report=html  # HTML-отчёт в htmlcov/
@@ -106,7 +112,7 @@ ruff check .    # линтер
 
 ```
 
-Доменное ядро (`src/notify/domain`, `src/notify/channels`) не импортирует веб-фреймворк, БД и HTTP-клиент; это проверяет `tests/test_architecture.py`. Он же следит за направлением зависимостей между слоями: `api` не импортирует `storage` и `worker` (репозиторий внедряется), `storage` не знает `api` и воркера.
+Доменное ядро (`src/notify/domain`, `src/notify/channels`) не импортирует веб-фреймворк, БД и HTTP-клиент; это проверяет `tests/test_architecture.py`. Он же следит за направлением зависимостей между слоями: `api` не импортирует `storage`, `worker` и `adapters` (зависимости внедряются), `storage` не знает `api` и воркера, `adapters` (httpx) не знает `api`, `storage`, `worker`.
 
 Подробнее об уровнях, критичных сценариях и соглашениях: [docs/testing.md](docs/testing.md).
 
@@ -121,7 +127,8 @@ ruff check .    # линтер
   - [ADR-0001](docs/adr/0001-background-worker.md) — отправка фоновым воркером, очередь в БД;
   - [ADR-0002](docs/adr/0002-idempotency-key-storage.md) — ключ идемпотентности хранится в таблице уведомлений;
   - [ADR-0003](docs/adr/0003-no-authentication.md) — в первой версии API без аутентификации;
-  - [ADR-0004](docs/adr/0004-repository-port.md) — порт хранилища `NotificationRepository`, синхронный, один метод — одна транзакция
+  - [ADR-0004](docs/adr/0004-repository-port.md) — порт хранилища `NotificationRepository`, синхронный, один метод — одна транзакция;
+  - [ADR-0005](docs/adr/0005-webhook-receiver-contract.md) — контракт подтверждения webhook-получателя, таймауты и повторы
 - [docs/contract-check.md](docs/contract-check.md) — проверка контракта колодой К1–К10, раздел «Что предложил ИИ»
 - [docs/backlog.md](docs/backlog.md) — список задач (зеркало issues)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — правила веток, коммитов, review и Definition of Done
