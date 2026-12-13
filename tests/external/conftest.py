@@ -22,8 +22,15 @@ def receiver():
 
 @pytest.fixture
 def sender():
-    return HttpxSender(timeout=0.3, total_deadline=1.2, max_attempts=3, retry_delay=0,
-                       body_check=check_ack_body)
+    item = HttpxSender(
+        attempt_timeout=0.3,
+        total_deadline=1.2,
+        max_attempts=3,
+        retry_pause=0,
+        body_check=check_ack_body,
+    )
+    yield item
+    item.close()
 
 
 @pytest.fixture

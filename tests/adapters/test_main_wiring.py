@@ -2,6 +2,7 @@
 
 import pytest
 
+from notify.adapters.ack import check_ack_body
 from notify.adapters.httpx_sender import HttpxSender
 
 HTTP_VARS = (
@@ -37,6 +38,7 @@ def test_create_without_http_settings_uses_contract_defaults(captured):
     create()
 
     # Assert
+    assert captured.pop("body_check") is check_ack_body
     assert captured == {
         "attempt_timeout": 5.0,
         "max_attempts": 3,
@@ -57,6 +59,7 @@ def test_create_reads_http_settings_from_environment(captured, monkeypatch):
     create()
 
     # Assert
+    assert captured.pop("body_check") is check_ack_body
     assert captured == {
         "attempt_timeout": 2.5,
         "max_attempts": 2,
