@@ -33,6 +33,9 @@ jobs:
           NOTIFY_DATABASE_URL: sqlite:///ci-smoke.db
         run: alembic upgrade head && alembic downgrade base
 
+      - name: External integration tests (local fake receiver)
+        run: pytest tests/external --no-cov
+
       # Опции покрытия и порог fail_under лежат в pyproject.toml (пункт 5.4),
       # поэтому падение покрытия валит этот шаг так же, как падение теста.
       - name: Tests with coverage
