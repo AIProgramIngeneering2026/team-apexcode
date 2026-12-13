@@ -37,6 +37,7 @@ packages = ["src/notify"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["external: tests against the local fake HTTP receiver"]
 pythonpath = ["src"]
 addopts = "--cov --cov-report=term-missing:skip-covered"
 

@@ -152,7 +152,8 @@ class Channel(ABC):
 | `recipient` | Абсолютный URL со схемой `http` или `https`, с хостом, до 2048 символов |
 | `message` | 1–4096 символов |
 | Запрос | `POST` с `Content-Type: application/json`, тело `{"notification_id": "...", "message": "..."}`, заголовки `X-Notification-Id` и `X-Correlation-ID` |
-| Ограничения | Timeout 5 с на попытку, включая чтение ответа; общий предел ожидания 17 с на всю операцию; читается не более 64 КиБ ответа; редиректы не выполняются |
+| Ограничения | Timeout 5 с на попытку, общий предел 17 с; читается не более 64 КиБ ответа; редиректы не выполняются |
+| Подтверждение | Для любого HTTP-ответа обязательны `Content-Type: application/json` и совпадающий `X-Notification-Id`; для `2xx` требуется JSON `{"accepted": true, "notification_id": "<id>"}` |
 | Повторы | До 2 после первой попытки (всего 3), с паузой 1 с |
 | Адаптер | `HttpxSender` (`src/notify/adapters/httpx_sender.py`), подключается в `notify.main`; настройки в окружении: `HTTP_ATTEMPT_TIMEOUT_SECONDS` (5), `HTTP_MAX_ATTEMPTS` (3), `HTTP_RETRY_PAUSE_SECONDS` (1), `HTTP_TOTAL_DEADLINE_SECONDS` (17) |
 
@@ -160,12 +161,12 @@ class Channel(ABC):
 
 | Что произошло | Повтор | Итоговая причина, если попытки кончились |
 |---|---|---|
-| `2xx` с верным подтверждением (см. ниже) | нет, успех | `ok = True` |
-| `2xx`, но нарушены заголовки подтверждения, ответ больше 64 КиБ или проверка тела отклонила ответ | да | `bad_response` |
+| `2xx` с корректными заголовками и телом подтверждения | нет, успех | `ok = True` |
+| `2xx` с неверными заголовками, невалидным JSON, `accepted` не `true`, чужим `notification_id` или ответом больше 64 КиБ | да | `bad_response` |
 | `3xx` (редирект не выполняется) | нет | `rejected_by_receiver` |
 | `4xx` | нет | `rejected_by_receiver` |
 | `5xx` | да | `receiver_error` |
-| Timeout (подключение, ответ или чтение тела дольше timeout попытки) | да | `timeout` |
+| Timeout (подключение, ответ, чтение тела дольше timeout попытки или исчерпан общий предел) | да | `timeout` |
 | Соединение разорвано, ответ не HTTP, ответ больше лимита | да | `bad_response` |
 | Код вне `200–599` (информационный `1xx`, `600` и выше) | да | `bad_response` |
 

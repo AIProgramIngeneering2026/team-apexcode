@@ -1,8 +1,9 @@
 """Сборка сервиса: SQL-репозиторий, реестр каналов, HTTP-адаптер, воркер, API.
 
 Запуск: `uvicorn notify.main:create --factory --port 8000`. Схему БД создают миграции
-(`alembic upgrade head`), приложение таблиц не создаёт. Webhook отправляет `HttpxSender`;
-его таймауты и повторы задаются переменными HTTP_* (см. .env.example).
+(`alembic upgrade head`), приложение таблиц не создаёт. Webhook отправляет `HttpxSender`
+с проверкой подтверждения получателя (`check_ack_body`); его таймауты и повторы задаются
+переменными HTTP_* (см. .env.example).
 """
 
 import os
@@ -11,11 +12,11 @@ from fastapi import FastAPI
 
 
 def create() -> FastAPI:
-    """TODO(B): после влития работы A проверить, что сборка запускается.
+    """Собрать приложение с SQLite, HTTPX-адаптером и фоновым воркером.
 
-    Импорты внутри функции, чтобы модуль импортировался и до того, как A влил `sql.py`/`worker.py`;
-    когда оба влиты, перенесите импорты наверх.
+    Импорты локальные, чтобы сборка оставалась ленивой при импорте модуля.
     """
+    from notify.adapters.ack import check_ack_body
     from notify.adapters.httpx_sender import HttpxSender
     from notify.api.app import create_app
     from notify.channels.log import LogChannel
@@ -32,6 +33,7 @@ def create() -> FastAPI:
         max_attempts=int(os.environ.get("HTTP_MAX_ATTEMPTS", "3")),
         retry_pause=float(os.environ.get("HTTP_RETRY_PAUSE_SECONDS", "1")),
         total_deadline=float(os.environ.get("HTTP_TOTAL_DEADLINE_SECONDS", "17")),
+        body_check=check_ack_body,
     )
     registry = Registry([LogChannel(), WebhookChannel(sender)])
     worker = Worker(
