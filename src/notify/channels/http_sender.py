@@ -1,6 +1,6 @@
-"""Порт HTTP-отправителя и fake-реализация для практики 3.
+"""Порт HTTP-отправителя и fake-реализация для тестов.
 
-Реальный адаптер на httpx будет добавлен вне доменного ядра на последующей практике.
+Реальный адаптер на httpx лежит вне ядра: `notify.adapters.httpx_sender.HttpxSender`.
 """
 
 from dataclasses import dataclass
@@ -13,9 +13,14 @@ from notify.domain.failure import FailureReason
 
 @dataclass(frozen=True)
 class HttpSendResult:
-    """Итог HTTP-отправки, включая все попытки в порядке выполнения."""
+    """Итог HTTP-отправки, включая все попытки в порядке выполнения.
+
+    `note` — необязательное краткое пояснение к последней попытке (например, какая проверка
+    ответа не прошла). Тела ответа получателя в нём быть не должно.
+    """
 
     attempts: tuple[Attempt, ...]
+    note: str | None = None
 
     def __post_init__(self) -> None:
         if not self.attempts:
@@ -37,6 +42,8 @@ class HttpSendResult:
     def detail(self) -> str | None:
         if self.ok:
             return None
+        if self.note:
+            return self.note
         last = self.attempts[-1]
         if last.status_code is not None:
             return f"HTTP {last.status_code}"
