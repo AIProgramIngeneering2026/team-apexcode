@@ -41,7 +41,7 @@ def test_core_does_not_import_frameworks_or_db(path):
 # --- Зависимости между слоями самого проекта ---
 
 # Что слою импортировать нельзя. Направление зависимостей:
-#   domain ← channels, storage ← api, worker ← main (main собирает всё).
+#   domain ← channels ← adapters, storage ← api, worker ← main (main собирает всё).
 # Внешние слои подключаются к ядру снаружи: через порты `HttpSender`, `NotificationRepository`.
 OUTER_LAYERS = (
     "notify.adapters",
@@ -52,9 +52,12 @@ OUTER_LAYERS = (
 )
 DOMAIN_FORBIDDEN = ("notify.channels", *OUTER_LAYERS)
 CHANNELS_FORBIDDEN = OUTER_LAYERS
-STORAGE_FORBIDDEN = ("notify.api", "notify.worker", "notify.main")
-API_FORBIDDEN = ("notify.storage", "notify.worker", "notify.main")  # репозиторий внедряется
-WORKER_FORBIDDEN = ("notify.api", "notify.storage", "notify.main")  # только порты ядра
+STORAGE_FORBIDDEN = ("notify.adapters", "notify.api", "notify.worker", "notify.main")
+# репозиторий внедряется, адаптеры подключает main
+API_FORBIDDEN = ("notify.adapters", "notify.storage", "notify.worker", "notify.main")
+WORKER_FORBIDDEN = ("notify.adapters", "notify.api", "notify.storage", "notify.main")  # порты ядра
+# адаптеры реализуют порты ядра и каналов (HttpSender), но не знают остальных внешних слоёв
+ADAPTERS_FORBIDDEN = ("notify.api", "notify.storage", "notify.worker", "notify.main")
 
 
 def module_of(path: Path) -> tuple[str, bool]:
@@ -136,6 +139,18 @@ def test_api_does_not_import_concrete_storage_or_worker(path):
     assert layer_violations(path, API_FORBIDDEN) == set()
 
 
+@pytest.mark.parametrize(
+    "path", sorted((SRC / "adapters").rglob("*.py")), ids=lambda p: str(p.relative_to(SRC))
+)
+def test_adapters_do_not_depend_on_api_storage_worker_or_main(path):
+    assert layer_violations(path, ADAPTERS_FORBIDDEN) == set()
+
+
+def test_adapters_package_exists_and_is_checked():
+    # без файлов параметризованная проверка выше молча не запустилась бы
+    assert (SRC / "adapters" / "httpx_sender.py").exists()
+
+
 def test_worker_depends_only_on_domain_ports():
     path = SRC / "worker.py"
     if path.exists():  # воркер появляется в практике 4
@@ -191,7 +206,37 @@ def test_checker_detects_api_importing_storage():
     assert "notify.storage.memory" in forbidden_imports(imports, API_FORBIDDEN)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from notify.api.errors import ApiError",
+        "from notify.storage.sql import SqlNotificationRepository",
+        "import notify.worker",
+        "from .. import main",
+    ],
+)
+def test_checker_detects_adapter_importing_outer_layer(source):
+    imports = notify_imports(source, "notify.adapters.httpx_sender", False)
+    assert forbidden_imports(imports, ADAPTERS_FORBIDDEN), source
+
+
+def test_checker_allows_adapter_importing_channels_and_domain():
+    source = (
+        "from notify.channels.http_sender import HttpSendResult\n"
+        "from notify.domain.channel import Attempt"
+    )
+    imports = notify_imports(source, "notify.adapters.httpx_sender", False)
+    assert forbidden_imports(imports, ADAPTERS_FORBIDDEN) == set()
+
+
+def test_checker_detects_api_and_worker_importing_adapters():
+    api = notify_imports("from notify.adapters.httpx_sender import HttpxSender", "notify.api.app")
+    worker = notify_imports("import notify.adapters", "notify.worker")
+    assert forbidden_imports(api, API_FORBIDDEN)
+    assert forbidden_imports(worker, WORKER_FORBIDDEN)
+
+
 def test_relative_import_resolves_to_full_name():
     assert "notify.channels" in notify_imports("from .. import channels", *DISPATCHER)
     assert "notify.domain.notification" in notify_imports("from . import notification", *DISPATCHER)
-    assert "notify.domain.channel" in notify_imports("from . import channel", *DOMAIN_INIT)
+    assert "notify.domain.channel" in notify_imports("from . import channel", *DOMAIN_INIT)
