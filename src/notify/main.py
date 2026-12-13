@@ -1,8 +1,8 @@
-"""Сборка сервиса: SQL-репозиторий, реестр каналов, воркер, API.
+"""Сборка сервиса: SQL-репозиторий, реестр каналов, HTTP-адаптер, воркер, API.
 
 Запуск: `uvicorn notify.main:create --factory --port 8000`. Схему БД создают миграции
-(`alembic upgrade head`), приложение таблиц не создаёт. Реальный httpx-адаптер — практика 6,
-пока webhook работает на `FakeSender`.
+(`alembic upgrade head`), приложение таблиц не создаёт. Webhook отправляет `HttpxSender`;
+его таймауты и повторы задаются переменными HTTP_* (см. .env.example).
 """
 
 import os
@@ -16,8 +16,8 @@ def create() -> FastAPI:
     Импорты внутри функции, чтобы модуль импортировался и до того, как A влил `sql.py`/`worker.py`;
     когда оба влиты, перенесите импорты наверх.
     """
+    from notify.adapters.httpx_sender import HttpxSender
     from notify.api.app import create_app
-    from notify.channels.http_sender import FakeSender
     from notify.channels.log import LogChannel
     from notify.channels.registry import Registry
     from notify.channels.webhook import WebhookChannel
@@ -27,7 +27,13 @@ def create() -> FastAPI:
 
     url = os.environ.get("NOTIFY_DATABASE_URL", "sqlite:///notify.db")
     repo = SqlNotificationRepository(create_sqlite_engine(url))
-    registry = Registry([LogChannel(), WebhookChannel(FakeSender([200]))])
+    sender = HttpxSender(
+        attempt_timeout=float(os.environ.get("HTTP_ATTEMPT_TIMEOUT_SECONDS", "5")),
+        max_attempts=int(os.environ.get("HTTP_MAX_ATTEMPTS", "3")),
+        retry_pause=float(os.environ.get("HTTP_RETRY_PAUSE_SECONDS", "1")),
+        total_deadline=float(os.environ.get("HTTP_TOTAL_DEADLINE_SECONDS", "17")),
+    )
+    registry = Registry([LogChannel(), WebhookChannel(sender)])
     worker = Worker(
         repo,
         Dispatcher(registry),
