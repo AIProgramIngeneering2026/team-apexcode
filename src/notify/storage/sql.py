@@ -33,14 +33,16 @@ _S = NotificationStatus
 
 _COLUMNS = (
     "id, channel, recipient, message, status, failure_reason, failure_detail, "
-    "created_at, updated_at"
+    "created_at, updated_at, request_correlation_id"
 )
 
 _INSERT_NOTIFICATION = text(
     "INSERT INTO notifications (id, channel, recipient, message, status, failure_reason, "
-    "failure_detail, idempotency_key, request_hash, created_at, updated_at) "
+    "failure_detail, idempotency_key, request_hash, created_at, updated_at, "
+    "request_correlation_id) "
     "VALUES (:id, :channel, :recipient, :message, :status, :failure_reason, "
-    ":failure_detail, :idempotency_key, :request_hash, :created_at, :updated_at)"
+    ":failure_detail, :idempotency_key, :request_hash, :created_at, :updated_at, "
+    ":request_correlation_id)"
 )
 
 _INSERT_ATTEMPT = text(
@@ -103,6 +105,7 @@ def _to_notification(row: Mapping[str, Any]) -> Notification:
         failure_detail=row["failure_detail"],
         created_at=_utc(row["created_at"]),
         updated_at=_utc(row["updated_at"]),
+        request_correlation_id=row["request_correlation_id"],
     )
 
 
@@ -159,6 +162,7 @@ class SqlNotificationRepository:
                         "request_hash": request_hash,
                         "created_at": _iso(notification.created_at),
                         "updated_at": _iso(notification.updated_at),
+                        "request_correlation_id": notification.request_correlation_id,
                     },
                 )
             return CreateResult(notification, created=True)

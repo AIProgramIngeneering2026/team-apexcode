@@ -60,8 +60,13 @@ class Notification:
         failure_detail: str | None = None,
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
+        request_correlation_id: str | None = None,
     ) -> None:
-        """Полный конструктор нужен хранилищу, чтобы восстановить запись из БД."""
+        """Полный конструктор нужен хранилищу, чтобы восстановить запись из БД.
+
+        `request_correlation_id` — ID запроса создания (`X-Correlation-ID`): по нему фоновая
+        обработка связывается с запросом. У записей, созданных до миграции 0002, он `None`.
+        """
         if status is _S.FAILED and failure_reason is None:
             raise ValueError("failed notification must have a failure reason")
         if status is not _S.FAILED and (failure_reason is not None or failure_detail is not None):
@@ -75,11 +80,24 @@ class Notification:
         self._failure_detail = failure_detail
         self._created_at = created_at or _now()
         self._updated_at = updated_at or self._created_at
+        self._request_correlation_id = request_correlation_id
 
     @classmethod
-    def create(cls, channel: str, recipient: str, message: str) -> Self:
+    def create(
+        cls,
+        channel: str,
+        recipient: str,
+        message: str,
+        request_correlation_id: str | None = None,
+    ) -> Self:
         """Новое уведомление в состоянии `accepted` (`[*] → accepted`)."""
-        return cls(id=str(uuid4()), channel=channel, recipient=recipient, message=message)
+        return cls(
+            id=str(uuid4()),
+            channel=channel,
+            recipient=recipient,
+            message=message,
+            request_correlation_id=request_correlation_id,
+        )
 
     # --- состояние: только для чтения, менять можно лишь командами ниже ---
 
@@ -102,6 +120,10 @@ class Notification:
     @property
     def updated_at(self) -> datetime:
         return self._updated_at
+
+    @property
+    def request_correlation_id(self) -> str | None:
+        return self._request_correlation_id
 
     # --- проверка переходов ---
 

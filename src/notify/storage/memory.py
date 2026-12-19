@@ -34,6 +34,7 @@ class InMemoryNotificationRepository:
             failure_detail=n.failure_detail,
             created_at=n.created_at,
             updated_at=n.updated_at,
+            request_correlation_id=n.request_correlation_id,
         )
 
     def create(
