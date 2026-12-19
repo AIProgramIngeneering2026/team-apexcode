@@ -23,6 +23,7 @@ from notify.domain.errors import (
     NotifyError,
     UnknownChannel,
 )
+from notify.observability import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ def register_error_handlers(app: FastAPI) -> None:
         status: int | None = None,
     ) -> JSONResponse:
         correlation_id = getattr(request.state, "correlation_id", "")
+        request.state.error_code = code
         return JSONResponse(
             error_body(code, message, details or {}, correlation_id),
             status_code=status or STATUS_BY_CODE[code],
@@ -135,7 +137,16 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception):
-        logger.error("unhandled API exception: %s", type(exc).__name__)
+        request.state.error_code = "internal_error"
+        log_event(
+            logger,
+            "http.unhandled_exception",
+            logging.ERROR,
+            operation="http_request",
+            outcome="error",
+            error_code="internal_error",
+            exc_type=type(exc).__name__,  # текст исключения может содержать секреты
+        )
         correlation_id = getattr(request.state, "correlation_id", "")
         body = error_body("internal_error", "Internal server error", {}, correlation_id)
         return JSONResponse(

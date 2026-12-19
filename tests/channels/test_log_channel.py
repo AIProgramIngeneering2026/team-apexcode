@@ -9,13 +9,13 @@ from notify.domain.failure import FailureReason
 CTX = SendContext(notification_id="notification-1", correlation_id="correlation-1")
 
 
-def test_send_with_valid_params_succeeds_and_logs_context_at_info_level(caplog):
+def test_send_with_valid_params_succeeds_and_logs_event_without_message_text(caplog):
     # Arrange
     channel = LogChannel()
 
     # Act
     with caplog.at_level(logging.INFO, logger="notify.channels.log"):
-        result = channel.send("ops-team", "Hello", CTX)
+        result = channel.send("ops-team", "Hello-SECRET", CTX)
 
     # Assert
     assert result.ok is True
@@ -23,10 +23,13 @@ def test_send_with_valid_params_succeeds_and_logs_context_at_info_level(caplog):
     assert len(result.attempts) == 1
     record = caplog.records[0]
     assert record.levelno == logging.INFO
-    assert record.notification_id == "notification-1"
-    assert record.correlation_id == "correlation-1"
-    assert record.recipient == "ops-team"
-    assert record.getMessage() == "Hello"
+    assert record.event == "channel.log.written"
+    assert record.fields["job_id"] == "notification-1"
+    assert record.fields["correlation_id"] == "correlation-1"
+    assert record.fields["message_length"] == len("Hello-SECRET")
+    # содержимое пользователя и метка получателя в журнал не попадают
+    assert "SECRET" not in repr(record.__dict__)
+    assert "ops-team" not in repr(record.__dict__)
 
 
 @pytest.mark.parametrize(

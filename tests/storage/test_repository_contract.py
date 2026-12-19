@@ -84,6 +84,31 @@ def test_different_keys_create_different_notifications(repo):
     assert first.notification.id != second.notification.id
 
 
+def test_request_correlation_id_is_saved_and_restored(repo):
+    n = Notification.create("log", "ops-team", "hello", request_correlation_id="req-create")
+    result = repo.create(n, "key-corr", "hash-corr")
+    assert result.notification.request_correlation_id == "req-create"
+    assert repo.get(n.id).request_correlation_id == "req-create"
+    assert repo.list_accepted(10)[0].request_correlation_id == "req-create"
+    claimed = repo.claim(n.id)
+    assert claimed.request_correlation_id == "req-create"
+
+
+def test_request_correlation_id_is_none_when_not_given(repo):
+    n = new_notification()
+    repo.create(n, "key-none", "hash-none")
+    assert repo.get(n.id).request_correlation_id is None
+
+
+def test_idempotent_repeat_keeps_original_request_correlation_id(repo):
+    first = Notification.create("log", "r", "m", request_correlation_id="req-1")
+    repo.create(first, "key-1", "hash-1")
+    again = Notification.create("log", "r", "m", request_correlation_id="req-2")
+    result = repo.create(again, "key-1", "hash-1")
+    assert result.created is False
+    assert result.notification.request_correlation_id == "req-1"
+
+
 # --- cancel ---
 
 

@@ -181,7 +181,12 @@ def test_process_when_channel_raises_logs_error_with_notification_id(caplog):
         dispatcher.process(n, ctx_for(n))
 
     # Assert
-    assert any(n.id in record.getMessage() for record in caplog.records)
+    assert any(
+        getattr(record, "event", None) == "dispatch.channel_raised"
+        and record.fields["job_id"] == n.id
+        and record.fields["exc_type"] == "RuntimeError"
+        for record in caplog.records
+    )
 
 
 def test_process_when_channel_returns_non_tool_result_sets_internal_error():

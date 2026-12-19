@@ -48,9 +48,11 @@ def test_upgrade_creates_tables_on_empty_database(tmp_path):
         "request_hash",
         "created_at",
         "updated_at",
+        "request_correlation_id",
     }
     assert notifications["idempotency_key"][1] is True  # NOT NULL
     assert notifications["failure_reason"][1] is False  # NULL допустим
+    assert notifications["request_correlation_id"][1] is False  # у старых записей NULL
 
     attempts = columns(path, "delivery_attempts")
     assert set(attempts) == {
@@ -124,3 +126,39 @@ def test_app_does_not_create_tables_by_itself(tmp_path):
 
     sources = Path(notify.__file__).parent.rglob("*.py")
     assert [p.name for p in sources if "create_all" in p.read_text(encoding="utf-8")] == []
+
+
+def test_upgrade_from_0001_keeps_old_rows_with_null_request_correlation_id(tmp_path):
+    url = db_url(tmp_path)
+    upgrade(url, "0001")
+    with sqlite3.connect(tmp_path / "notify.db") as conn:
+        conn.execute(
+            "INSERT INTO notifications (id, channel, recipient, message, status, "
+            "idempotency_key, request_hash, created_at, updated_at) "
+            "VALUES ('old-1', 'log', 'r', 'm', 'accepted', 'k', 'h', "
+            "'2026-11-24T00:00:00.000000+00:00', '2026-11-24T00:00:00.000000+00:00')"
+        )
+    upgrade(url)
+
+    repo = SqlNotificationRepository(create_sqlite_engine(url))
+    old = repo.get("old-1")
+    assert old is not None and old.request_correlation_id is None
+    repo._engine.dispose()
+
+
+def test_downgrade_to_0001_removes_request_correlation_id_and_keeps_data(tmp_path):
+    url = db_url(tmp_path)
+    upgrade(url)
+    with sqlite3.connect(tmp_path / "notify.db") as conn:
+        conn.execute(
+            "INSERT INTO notifications (id, channel, recipient, message, status, "
+            "idempotency_key, request_hash, created_at, updated_at, request_correlation_id) "
+            "VALUES ('n-1', 'log', 'r', 'm', 'accepted', 'k', 'h', 't', 't', 'req-1')"
+        )
+    downgrade(url, "0001")
+
+    assert "request_correlation_id" not in columns(tmp_path / "notify.db", "notifications")
+    with sqlite3.connect(tmp_path / "notify.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM notifications").fetchone()[0] == 1
+        indexes = conn.execute("PRAGMA index_list('notifications')").fetchall()
+    assert any(row[2] for row in indexes)  # UNIQUE по ключу идемпотентности сохранился
