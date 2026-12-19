@@ -12,6 +12,7 @@ from notify.domain.channel import Attempt, Channel, SendContext, ToolResult
 from notify.domain.errors import UnknownChannel
 from notify.domain.failure import FailureReason
 from notify.domain.notification import Notification, NotificationStatus
+from notify.observability import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -51,17 +52,34 @@ class Dispatcher:
             channel = self._channels.get(notification.channel)
         except UnknownChannel:
             return self._fail(notification, "channel not registered")
-        except Exception:
-            logger.exception("channel lookup failed: notification_id=%s", notification.id)
+        except Exception as error:
+            log_event(
+                logger,
+                "dispatch.lookup_failed",
+                logging.ERROR,
+                operation="send_job",
+                outcome="error",
+                error_code=FailureReason.INTERNAL_ERROR.value,
+                job_id=notification.id,
+                correlation_id=ctx.correlation_id,
+                exc_type=type(error).__name__,
+            )
             return self._fail(notification, "channel lookup failed")
 
         try:
             result = channel.send(notification.recipient, notification.message, ctx)
         except Exception as error:
-            logger.exception(
-                "channel raised: notification_id=%s correlation_id=%s",
-                notification.id,
-                ctx.correlation_id,
+            log_event(
+                logger,
+                "dispatch.channel_raised",
+                logging.ERROR,
+                operation="send_job",
+                outcome="error",
+                error_code=FailureReason.INTERNAL_ERROR.value,
+                job_id=notification.id,
+                correlation_id=ctx.correlation_id,
+                channel=notification.channel,
+                exc_type=type(error).__name__,  # текст исключения может содержать секреты
             )
             return self._fail(notification, f"channel raised {type(error).__name__}")
 

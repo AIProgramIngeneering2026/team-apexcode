@@ -5,6 +5,7 @@
 """
 
 import json
+import logging
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
@@ -19,9 +20,12 @@ from notify.api.schemas import (
     notification_to_dict,
 )
 from notify.channels.registry import Registry
-from notify.domain.errors import InvalidParams, NotificationNotFound
+from notify.domain.errors import InvalidParams, InvalidTransition, NotificationNotFound
 from notify.domain.notification import Notification, NotificationStatus
 from notify.domain.repository import NotificationRepository
+from notify.observability import log_event
+
+logger = logging.getLogger(__name__)
 
 
 def build_router(repo: NotificationRepository, registry: Registry) -> APIRouter:
@@ -66,9 +70,27 @@ def build_router(repo: NotificationRepository, registry: Registry) -> APIRouter:
         if errors:
             raise InvalidParams(tuple(errors))
 
-        notification = Notification.create(data.channel, data.recipient, data.message)
+        notification = Notification.create(
+            data.channel,
+            data.recipient,
+            data.message,
+            request_correlation_id=getattr(request.state, "correlation_id", None) or None,
+        )
         digest = request_hash(data.channel, data.recipient, data.message)
         result = await run_in_threadpool(repo.create, notification, key, digest)
+        created = result.notification
+        request.state.job_id = created.id
+        log_event(
+            logger,
+            "job.accepted" if result.created else "job.replayed",
+            operation="create_job",
+            outcome="accepted" if result.created else "replayed",
+            job_id=created.id,
+            request_correlation_id=created.request_correlation_id,
+            channel=created.channel,
+            to_status=created.status.value if result.created else None,
+            current_status=None if result.created else created.status.value,
+        )
         return JSONResponse(
             notification_to_dict(result.notification),
             status_code=201 if result.created else 200,
@@ -87,10 +109,11 @@ def build_router(repo: NotificationRepository, registry: Registry) -> APIRouter:
         }
 
     @router.get("/notifications/{id}", responses={404: {}, 500: {}})
-    def get_notification(id: str):
+    def get_notification(id: str, request: Request):
         notification = repo.get(id)
         if notification is None:
             raise NotificationNotFound(id)
+        request.state.job_id = notification.id  # попадёт в http.request.completed
         attempts = [
             attempt_to_dict(number, attempt)
             for number, attempt in enumerate(repo.attempts(id), start=1)
@@ -101,8 +124,24 @@ def build_router(repo: NotificationRepository, registry: Registry) -> APIRouter:
         "/notifications/{id}/cancel",
         responses={404: {}, 409: {}, 500: {}},
     )
-    def cancel_notification(id: str):
-        return notification_to_dict(repo.cancel(id))
+    def cancel_notification(id: str, request: Request):
+        try:
+            cancelled = repo.cancel(id)
+        except InvalidTransition:
+            request.state.job_id = id  # запись существует, иначе был бы NotificationNotFound
+            raise
+        request.state.job_id = cancelled.id
+        log_event(
+            logger,
+            "job.cancelled",
+            operation="cancel_job",
+            outcome="cancelled",
+            job_id=cancelled.id,
+            request_correlation_id=cancelled.request_correlation_id,
+            from_status="accepted",
+            to_status="cancelled",
+        )
+        return notification_to_dict(cancelled)
 
     @router.get("/channels")
     def list_channels():

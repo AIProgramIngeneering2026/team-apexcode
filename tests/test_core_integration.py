@@ -55,7 +55,7 @@ def process(registry: Registry, channel: str, recipient: str, message: str = "He
 # --- обычный путь через реальные каналы ---
 
 
-def test_process_through_registry_with_log_channel_delivers_and_logs_message():
+def test_process_through_registry_with_log_channel_delivers_and_logs_event_without_text():
     # Arrange
     log_channel, collector = make_log_channel()
 
@@ -66,9 +66,10 @@ def test_process_through_registry_with_log_channel_delivers_and_logs_message():
     assert notification.status is S.DELIVERED
     assert len(result.attempts) == 1
     record = collector.records[0]
-    assert record.getMessage() == "Сборка готова"
-    assert record.notification_id == notification.id
-    assert record.correlation_id == "corr-1"
+    assert record.event == "channel.log.written"
+    assert record.fields["job_id"] == notification.id
+    assert record.fields["correlation_id"] == "corr-1"
+    assert "Сборка готова" not in repr(record.__dict__)  # текст сообщения не пишется в журнал
 
 
 def test_process_through_registry_with_webhook_delivers_and_sends_ids_in_headers():

@@ -220,7 +220,10 @@ def test_run_once_when_finish_returns_false_logs_warning_and_continues(tmp_path,
     # Assert
     assert processed == 1
     assert any(
-        notification_id in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records
+        getattr(r, "event", None) == "job.finish_lost"
+        and r.fields["job_id"] == notification_id
+        and r.levelno == logging.WARNING
+        for r in caplog.records
     )
 
 
@@ -244,7 +247,10 @@ def test_run_once_when_claim_fails_for_one_notification_processes_the_others(tmp
     assert processed == 1
     assert repo.get(second).status is S.DELIVERED
     assert repo.get(first).status is S.ACCEPTED  # останется в очереди до следующего прохода
-    assert any(first in r.getMessage() for r in caplog.records)
+    assert any(
+        getattr(r, "event", None) == "worker.job_error" and r.fields["job_id"] == first
+        for r in caplog.records
+    )
 
 
 def test_run_once_when_queue_read_fails_logs_error_and_returns_zero(tmp_path, caplog):
@@ -280,7 +286,10 @@ def test_run_once_when_dispatcher_raises_leaves_notification_sending_and_logs_er
     # Assert
     assert processed == 0
     assert repo.get(notification_id).status is S.SENDING
-    assert any(notification_id in r.getMessage() for r in caplog.records)
+    assert any(
+        getattr(r, "event", None) == "worker.job_error" and r.fields["job_id"] == notification_id
+        for r in caplog.records
+    )
 
 
 # --- лимиты параллельности и размера пачки ---

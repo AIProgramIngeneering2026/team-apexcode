@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from notify.domain.channel import Attempt, Channel, SendContext, ToolResult
 from notify.domain.errors import FieldError
 from notify.domain.failure import FailureReason
+from notify.observability import log_event
 
 
 class LogChannel(Channel):
@@ -32,14 +33,16 @@ class LogChannel(Channel):
             )
 
         started_at = datetime.now(UTC)
-        self._logger.info(
-            "%s",
-            message,
-            extra={
-                "notification_id": ctx.notification_id,
-                "correlation_id": ctx.correlation_id,
-                "recipient": recipient,
-            },
+        # Текст сообщения и метка получателя в журнал не пишутся: это содержимое пользователя
+        # и возможный секрет. Фиксируется только факт доставки и размер сообщения.
+        log_event(
+            self._logger,
+            "channel.log.written",
+            operation="send_job",
+            outcome="delivered",
+            job_id=ctx.notification_id,
+            correlation_id=ctx.correlation_id,
+            message_length=len(message),
         )
         attempt = Attempt(
             started_at=started_at,

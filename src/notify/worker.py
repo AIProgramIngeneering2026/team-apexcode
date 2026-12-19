@@ -11,6 +11,7 @@
 
 import logging
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from notify.domain.channel import SendContext
 from notify.domain.dispatcher import Dispatcher
 from notify.domain.notification import Notification
 from notify.domain.repository import NotificationRepository
+from notify.observability import bind, log_event
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +71,16 @@ class Worker:
             return []
         try:
             candidates = self._repo.list_accepted(min(free, self._batch_size))
-        except Exception:
-            logger.exception("worker: cannot read the queue")
+        except Exception as error:
+            log_event(
+                logger,
+                "worker.queue_error",
+                logging.ERROR,
+                operation="worker_poll",
+                outcome="error",
+                error_code="internal_error",
+                exc_type=type(error).__name__,
+            )
             return []
         futures: list[Future[bool]] = []
         executor = self._get_executor()
@@ -98,25 +108,74 @@ class Worker:
                 self._in_flight.discard(notification.id)
 
     def _process(self, notification: Notification) -> bool:
-        """Захватывает, отправляет и сохраняет итог. Не бросает исключений."""
-        try:
-            claimed = self._repo.claim(notification.id)
-            if claimed is None:
-                return False  # уже взято другим воркером или отменено
-            # Исходный correlation_id запроса в БД не хранится: на каждую обработку новый.
-            ctx = SendContext(claimed.id, str(uuid4()))
-            result = self._dispatcher.process(claimed, ctx)
-            if not self._repo.finish(claimed, result.attempts):
-                logger.warning(
-                    "worker: result not saved, notification is no longer sending: "
-                    "notification_id=%s correlation_id=%s",
-                    claimed.id,
-                    ctx.correlation_id,
+        """Захватывает, отправляет и сохраняет итог. Не бросает исключений.
+
+        События (`job.started`, `job.finished`, `job.finish_lost`) несут `job_id` и ID запроса
+        создания: он же уходит получателю как `X-Correlation-ID`. У записей без сохранённого
+        ID (созданных до миграции 0002) берётся новый.
+        """
+        request_id = notification.request_correlation_id or uuid4().hex
+        ids = {"correlation_id": request_id, "request_correlation_id": request_id}
+        with bind(job_id=notification.id, **ids):
+            try:
+                claimed = self._repo.claim(notification.id)
+                if claimed is None:
+                    return False  # уже взято другим воркером или отменено
+                started = time.perf_counter()
+                log_event(
+                    logger,
+                    "job.started",
+                    operation="send_job",
+                    outcome="started",
+                    job_id=claimed.id,
+                    channel=claimed.channel,
+                    from_status="accepted",
+                    to_status="sending",
                 )
-            return True
-        except Exception:
-            logger.exception("worker: processing failed: notification_id=%s", notification.id)
-            return False
+                ctx = SendContext(claimed.id, request_id)
+                result = self._dispatcher.process(claimed, ctx)
+                duration_ms = round((time.perf_counter() - started) * 1000)
+                reason = claimed.failure_reason.value if claimed.failure_reason else None
+                if self._repo.finish(claimed, result.attempts):
+                    log_event(
+                        logger,
+                        "job.finished",
+                        logging.INFO if reason is None else logging.WARNING,
+                        operation="send_job",
+                        outcome=claimed.status.value,
+                        job_id=claimed.id,
+                        from_status="sending",
+                        to_status=claimed.status.value,
+                        error_code=reason,
+                        attempts=len(result.attempts),
+                        duration_ms=duration_ms,
+                    )
+                else:
+                    log_event(
+                        logger,
+                        "job.finish_lost",
+                        logging.WARNING,
+                        operation="send_job",
+                        outcome="finish_lost",
+                        job_id=claimed.id,
+                        error_code=reason,
+                        attempts=len(result.attempts),
+                        duration_ms=duration_ms,
+                        detail="result not saved: notification is no longer sending",
+                    )
+                return True
+            except Exception as error:
+                log_event(
+                    logger,
+                    "worker.job_error",
+                    logging.ERROR,
+                    operation="send_job",
+                    outcome="error",
+                    error_code="internal_error",
+                    job_id=notification.id,
+                    exc_type=type(error).__name__,
+                )
+                return False
 
     # --- фоновый цикл ---
 
@@ -145,6 +204,14 @@ class Worker:
         while not self._stop_event.is_set():
             try:
                 self._submit_batch()
-            except Exception:
-                logger.exception("worker: loop iteration failed")
+            except Exception as error:
+                log_event(
+                    logger,
+                    "worker.loop_error",
+                    logging.ERROR,
+                    operation="worker_poll",
+                    outcome="error",
+                    error_code="internal_error",
+                    exc_type=type(error).__name__,
+                )
             self._stop_event.wait(self._poll_interval)
