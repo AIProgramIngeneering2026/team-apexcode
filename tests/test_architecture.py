@@ -1,6 +1,7 @@
 """Ядро не зависит от веб-фреймворка, БД и HTTP-клиента (CONTRIBUTING, практика 3, п. 5)."""
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,18 @@ API_FORBIDDEN = ("notify.adapters", "notify.storage", "notify.worker", "notify.m
 WORKER_FORBIDDEN = ("notify.adapters", "notify.api", "notify.storage", "notify.main")  # порты ядра
 # адаптеры реализуют порты ядра и каналов (HttpSender), но не знают остальных внешних слоёв
 ADAPTERS_FORBIDDEN = ("notify.api", "notify.storage", "notify.worker", "notify.main")
+
+
+# журнал (observability) доступен всем слоям, поэтому сам не должен зависеть ни от одного из них
+OBSERVABILITY_FORBIDDEN = (
+    "notify.domain",
+    "notify.channels",
+    "notify.adapters",
+    "notify.api",
+    "notify.storage",
+    "notify.worker",
+    "notify.main",
+)
 
 
 def module_of(path: Path) -> tuple[str, bool]:
@@ -151,6 +164,24 @@ def test_adapters_package_exists_and_is_checked():
     assert (SRC / "adapters" / "httpx_sender.py").exists()
 
 
+@pytest.mark.parametrize(
+    "path", sorted((SRC / "observability").rglob("*.py")), ids=lambda p: str(p.relative_to(SRC))
+)
+def test_observability_does_not_depend_on_other_layers(path):
+    assert layer_violations(path, OBSERVABILITY_FORBIDDEN) == set()
+
+
+@pytest.mark.parametrize(
+    "path", sorted((SRC / "observability").rglob("*.py")), ids=lambda p: str(p.relative_to(SRC))
+)
+def test_observability_uses_only_standard_library(path):
+    allowed = {"notify", "__future__"}
+    non_stdlib = {
+        name for name in imported_modules(path) - allowed if name not in sys.stdlib_module_names
+    }
+    assert non_stdlib == set()
+
+
 def test_worker_depends_only_on_domain_ports():
     path = SRC / "worker.py"
     if path.exists():  # воркер появляется в практике 4
@@ -229,6 +260,19 @@ def test_checker_allows_adapter_importing_channels_and_domain():
     assert forbidden_imports(imports, ADAPTERS_FORBIDDEN) == set()
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from notify.domain.notification import Notification",
+        "import notify.api",
+        "from .. import api",
+    ],
+)
+def test_checker_detects_observability_importing_other_layers(source):
+    imports = notify_imports(source, "notify.observability.events", False)
+    assert forbidden_imports(imports, OBSERVABILITY_FORBIDDEN), source
+
+
 def test_checker_detects_api_and_worker_importing_adapters():
     api = notify_imports("from notify.adapters.httpx_sender import HttpxSender", "notify.api.app")
     worker = notify_imports("import notify.adapters", "notify.worker")
@@ -239,4 +283,4 @@ def test_checker_detects_api_and_worker_importing_adapters():
 def test_relative_import_resolves_to_full_name():
     assert "notify.channels" in notify_imports("from .. import channels", *DISPATCHER)
     assert "notify.domain.notification" in notify_imports("from . import notification", *DISPATCHER)
-    assert "notify.domain.channel" in notify_imports("from . import channel", *DOMAIN_INIT)
+    assert "notify.domain.channel" in notify_imports("from . import channel", *DOMAIN_INIT)

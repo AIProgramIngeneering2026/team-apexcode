@@ -4,12 +4,17 @@
 тело нужно проверять до разбора JSON и без чтения всего потока в память.
 """
 
+import logging
+import time
 from uuid import uuid4
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from notify.api.errors import error_body
+from notify.observability import bind, log_event
+
+logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64 * 1024  # 64 КиБ (S5, К7): рассчитано на 4096 символов в формате \uXXXX
 
@@ -29,8 +34,12 @@ class CorrelationIdMiddleware:
         correlation_id = raw if valid else uuid4().hex
         scope.setdefault("state", {})["correlation_id"] = correlation_id
 
+        status: int | None = None
+
         async def send_with_id(message):
+            nonlocal status
             if message["type"] == "http.response.start":
+                status = message["status"]
                 response_headers = [
                     (key, value)
                     for key, value in message.get("headers", [])
@@ -43,7 +52,44 @@ class CorrelationIdMiddleware:
                 message["headers"] = response_headers
             await send(message)
 
-        await self.app(scope, receive, send_with_id)
+        started = time.perf_counter()
+        with bind(correlation_id=correlation_id):
+            crashed = False
+            try:
+                await self.app(scope, receive, send_with_id)
+            except Exception:
+                crashed = True
+                raise
+            finally:
+                # внутри `bind`, чтобы запись несла `correlation_id` этого запроса
+                self._log_completed(scope, status, crashed, started)
+
+    @staticmethod
+    def _log_completed(scope: Scope, status: int | None, crashed: bool, started: float) -> None:
+        """Одна запись на запрос: метод, шаблон пути, статус, длительность, код ошибки.
+
+        Путь пишется шаблоном маршрута (`/notifications/{id}`), а не фактическим значением:
+        в фактическом пути может оказаться что угодно. Для неизвестного пути шаблона нет.
+        """
+        state = scope.get("state", {})
+        if crashed or status is None:
+            status = 500
+        route = scope.get("route")
+        error_code = state.get("error_code") or ("internal_error" if status >= 500 else None)
+        level = logging.INFO if status < 400 else logging.WARNING if status < 500 else logging.ERROR
+        log_event(
+            logger,
+            "http.request.completed",
+            level,
+            operation="http_request",
+            outcome="ok" if status < 400 else "error",
+            method=scope.get("method"),
+            path=getattr(route, "path", None) or "<unmatched>",
+            status=status,
+            duration_ms=round((time.perf_counter() - started) * 1000),
+            error_code=error_code,
+            job_id=state.get("job_id"),
+        )
 
 
 class BodySizeLimitMiddleware:
@@ -81,6 +127,7 @@ class BodySizeLimitMiddleware:
                     break
 
         if too_large:
+            scope.setdefault("state", {})["error_code"] = "payload_too_large"
             correlation_id = scope.get("state", {}).get("correlation_id", "")
             response = JSONResponse(
                 error_body(

@@ -23,9 +23,11 @@ def create() -> FastAPI:
     from notify.channels.registry import Registry
     from notify.channels.webhook import WebhookChannel
     from notify.domain.dispatcher import Dispatcher
+    from notify.observability.jsonlog import configure_logging
     from notify.storage.sql import SqlNotificationRepository, create_sqlite_engine
     from notify.worker import Worker
 
+    configure_logging()
     url = os.environ.get("NOTIFY_DATABASE_URL", "sqlite:///notify.db")
     repo = SqlNotificationRepository(create_sqlite_engine(url))
     sender = HttpxSender(
