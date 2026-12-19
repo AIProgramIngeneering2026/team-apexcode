@@ -7,8 +7,9 @@
 - жизненный цикл уведомления и запрещённые переходы — [state-machine.md](state-machine.md);
 - контракт канала (Tool) и два канала — [tool-contract.md](tool-contract.md);
 - контракт API — [api/openapi.yaml](api/openapi.yaml);
-- решения — [ADR-0001 фоновый воркер](adr/0001-background-worker.md), [ADR-0002 ключ идемпотентности](adr/0002-idempotency-key-storage.md), [ADR-0003 без аутентификации](adr/0003-no-authentication.md), [ADR-0004 порт хранилища](adr/0004-repository-port.md), [ADR-0005 контракт webhook-получателя](adr/0005-webhook-receiver-contract.md);
-- проверка контракта колодой — [contract-check.md](contract-check.md).
+- решения — [ADR-0001 фоновый воркер](adr/0001-background-worker.md), [ADR-0002 ключ идемпотентности](adr/0002-idempotency-key-storage.md), [ADR-0003 без аутентификации](adr/0003-no-authentication.md), [ADR-0004 порт хранилища](adr/0004-repository-port.md), [ADR-0005 контракт webhook-получателя](adr/0005-webhook-receiver-contract.md), [ADR-0006 журнал и корреляция](adr/0006-structured-logging-and-correlation.md);
+- проверка контракта колодой — [contract-check.md](contract-check.md);
+- журнал событий и связь запросов — [observability.md](observability.md), [ADR-0006](adr/0006-structured-logging-and-correlation.md), разбор отказа по журналу — [incident-analysis.md](incident-analysis.md).
 
 ## Контекстная схема (C4: Context)
 
@@ -40,7 +41,7 @@ flowchart LR
 | Notify | Принимает заявки, доставляет сообщения через каналы, хранит статус и историю попыток | Выбор момента отправки, повторы, устройство каналов |
 | Внешний HTTP-получатель | Принимает webhook-доставку, отсекает дубли по `X-Notification-Id` | Своё устройство: для Notify это URL и код ответа |
 | Telegram Bot API | Доставляет сообщения в Telegram (если хватит времени на канал) | Устройство мессенджера |
-| Системный лог | Хранит структурированные логи | Где и как физически агрегируются логи |
+| Системный лог | Хранит структурированные JSON-логи (события `job.*`, `http.request.completed`) с `correlation_id` и `job_id`; формат — [observability.md](observability.md) | Где и как физически агрегируются логи |
 
 ## Компонентная схема (C4: Component)
 
@@ -122,6 +123,7 @@ flowchart TB
 | HttpSender | Порт в ядре, подключается к `WebhookChannel` (и `TelegramChannel`, у каждого свой экземпляр): timeout, повторы, классификация ответа, лимит чтения. Реализация на httpx (`HttpxSender`) лежит вне ядра (`src/notify/adapters/httpx_sender.py`): проверяет контракт подтверждения, ограничивает время и повторы; в тестах подставляется fake или `httpx.MockTransport` | httpx и нюансы транспорта; снаружи канала не виден |
 | NotificationRepository (порт) | Операции над уведомлениями и попытками, включая условные переходы и вставку с проверкой уникальности ключа; один метод — одна транзакция ([ADR-0004](adr/0004-repository-port.md)) | Что за СУБД и как устроен SQL |
 | Storage | Реализация порта: таблица `notifications` (с `idempotency_key` UNIQUE и `request_hash`) и `delivery_attempts`; миграции Alembic | SQLite или PostgreSQL, ORM-маппинг |
+| Observability (`notify.observability`) | События `job.*` и `http.request.completed` в JSON, контекст `correlation_id`/`job_id`, настройка из `LOG_LEVEL` и `LOG_FORMAT`; зависит только от стандартной библиотеки, поэтому им пользуются все слои | Формат вывода и то, какие поля попадают в запись ([observability.md](observability.md)) |
 
 ## Как архитектура защищена от изменений
 
