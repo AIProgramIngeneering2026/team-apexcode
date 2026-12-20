@@ -156,12 +156,16 @@ def build_router(repo: NotificationRepository, registry: Registry) -> APIRouter:
             ]
         }
 
-    @router.get("/health", responses={503: {}})
-    def health():
+    @router.get("/health/live")
+    def health_live():
+        return {"status": "alive"}
+
+    @router.get("/health/ready", responses={503: {}})
+    def health_ready():
         ok = repo.ping()
         return JSONResponse(
             {
-                "status": "ok" if ok else "unavailable",
+                "status": "ready" if ok else "unavailable",
                 "checks": {"database": "ok" if ok else "down"},
             },
             status_code=200 if ok else 503,

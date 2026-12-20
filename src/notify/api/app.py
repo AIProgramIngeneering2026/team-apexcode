@@ -36,7 +36,7 @@ def create_app(
             if background is not None:
                 background.stop()
 
-    app = FastAPI(title="Notify API", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Notify API", version="0.4.0", lifespan=lifespan)
     register_error_handlers(app)
     app.include_router(build_router(repo, registry))
     app.add_middleware(BodySizeLimitMiddleware)

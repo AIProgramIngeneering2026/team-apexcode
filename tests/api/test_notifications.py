@@ -112,11 +112,16 @@ def test_channels_lists_registered_channels(client):
 
 
 def test_health_ok_and_unavailable(client, repo, monkeypatch):
-    response = client.get("/health")
+    response = client.get("/health/live")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "checks": {"database": "ok"}}
+    assert response.json() == {"status": "alive"}
+
+    response = client.get("/health/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "checks": {"database": "ok"}}
 
     monkeypatch.setattr(repo, "ping", lambda: False)
-    response = client.get("/health")
+    assert client.get("/health/live").status_code == 200
+    response = client.get("/health/ready")
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable", "checks": {"database": "down"}}
