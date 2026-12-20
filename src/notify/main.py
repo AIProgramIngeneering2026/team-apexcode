@@ -12,7 +12,7 @@ from fastapi import FastAPI
 
 
 def create() -> FastAPI:
-    """Собрать приложение с SQLite, HTTPX-адаптером и фоновым воркером.
+    """Собрать приложение с выбранным хранилищем, HTTPX-адаптером и фоновым воркером.
 
     Импорты локальные, чтобы сборка оставалась ленивой при импорте модуля.
     """
@@ -24,12 +24,13 @@ def create() -> FastAPI:
     from notify.channels.webhook import WebhookChannel
     from notify.domain.dispatcher import Dispatcher
     from notify.observability.jsonlog import configure_logging
-    from notify.storage.sql import SqlNotificationRepository, create_sqlite_engine
+    from notify.storage.engine import create_engine_for_url
+    from notify.storage.sql import SqlNotificationRepository
     from notify.worker import Worker
 
     configure_logging()
     url = os.environ.get("NOTIFY_DATABASE_URL", "sqlite:///notify.db")
-    repo = SqlNotificationRepository(create_sqlite_engine(url))
+    repo = SqlNotificationRepository(create_engine_for_url(url))
     sender = HttpxSender(
         attempt_timeout=float(os.environ.get("HTTP_ATTEMPT_TIMEOUT_SECONDS", "5")),
         max_attempts=int(os.environ.get("HTTP_MAX_ATTEMPTS", "3")),

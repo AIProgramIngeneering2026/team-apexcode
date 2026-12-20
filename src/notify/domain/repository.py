@@ -88,4 +88,4 @@ class NotificationRepository(Protocol):
         """
 
     def ping(self) -> bool:
-        """`True`, если хранилище отвечает (для `GET /health`)."""
+        """`True`, если хранилище отвечает (для `GET /health/ready`)."""

@@ -16,6 +16,9 @@ storage = [
     "sqlalchemy>=2.0",
     "alembic>=1.13",
 ]
+postgres = [
+    "psycopg[binary]>=3.1",
+]
 adapters = [
     "httpx>=0.27",      # HttpxSender: отправка webhook
 ]
@@ -37,7 +40,7 @@ packages = ["src/notify"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["external: tests against the local fake HTTP receiver"]
+markers = ["external: tests against the local fake HTTP receiver", "postgres: tests requiring PostgreSQL"]
 pythonpath = ["src"]
 addopts = "--cov --cov-report=term-missing:skip-covered"
 
