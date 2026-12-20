@@ -16,7 +16,7 @@ from importlib import import_module
 
 import pytest
 
-IMPLEMENTATIONS = ("impl_memory", "impl_sql")
+IMPLEMENTATIONS = ("impl_memory", "impl_sql", "impl_postgres")
 
 
 def _load() -> list:
