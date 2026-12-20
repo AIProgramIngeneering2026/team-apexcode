@@ -23,7 +23,10 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install
-        run: pip install -e ".[dev,storage,api]"
+        run: pip install -e ".[dev,storage,api,adapters,postgres]"
+
+      - name: Compose configuration
+        run: docker compose config --quiet
 
       - name: Lint
         run: ruff check .
