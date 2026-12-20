@@ -2,15 +2,15 @@
 
 ## Пирамида и фактическое распределение
 
-Числа получены через `pytest --no-cov --collect-only -q` по указанным каталогам и файлам; параметризованные кейсы считаются отдельными тестами. Всего **664 теста** (практика 7 добавила 32 теста журнала в `tests/observability`, внешний разбор отказа `tests/external/test_incident_log.py` и тесты миграции 0002 и контракта хранилища).
+Числа получены через `pytest --no-cov --collect-only -q` по указанным каталогам и файлам; параметризованные кейсы считаются отдельными тестами. Всего **713 тестов** (практика 7 добавила 32 теста журнала в `tests/observability`, внешний разбор отказа `tests/external/test_incident_log.py` и тесты миграции 0002 и контракта хранилища).
 
 | Уровень | Набор | Тестов | Доля |
 |---|---|---:|---:|
-| Unit | `tests/domain`, `tests/channels`, `tests/adapters`, `tests/test_worker.py`, `tests/test_architecture.py` | 395 | 59,5% |
-| Integration | `tests/storage`, `tests/api`, `tests/integration`, `tests/test_core_integration.py` | 224 | 33,7% |
-| E2E | `tests/test_e2e_api_sqlite.py` | 1 | 0,2% |
-| External integration | `tests/external` | 12 | 1,8% |
-| Observability | `tests/observability` | 32 | 4,8% |
+| Unit | `tests/domain`, `tests/channels`, `tests/adapters`, `tests/test_worker.py`, `tests/test_architecture.py` | 395 | 55,4% |
+| Integration | `tests/storage`, `tests/api`, `tests/integration`, `tests/test_core_integration.py` | 273 | 38,3% |
+| E2E | `tests/test_e2e_api_sqlite.py` | 1 | 0,1% |
+| External integration | `tests/external` | 12 | 1,7% |
+| Observability | `tests/observability` | 32 | 4,5% |
 
 Ориентир пирамиды: 60–70% unit, 25–35% integration, 1–5% E2E. Unit-доля (59,5%) почти достигает нижней границы. Integration-доля (33,7%) укладывается в ориентир, потому что значительная часть проверок приходится на контракт хранилища, который прогоняется на двух реализациях (память и SQLite), на HTTP API и на проверку миграций. Observability (4,8%) выделена отдельно: тесты журнала собирают приложение целиком (API, воркер, репозиторий) и читают реальный JSON-вывод. External integration (1,8%) выделена отдельно, чтобы отличать HTTP-интеграцию с управляемым получателем от E2E-теста API/SQLite. E2E-доля ниже ориентира: сквозной путь один, а остальные пути проверены интеграционными тестами на реальной SQLite. Не сокращаем полезные проверки ради формального процента. `test_villains.py::test_no_chain_of_commands_breaks_the_core` — один тест, перебирающий 78 125 цепочек команд.
 
@@ -42,7 +42,7 @@
 
 ## Покрытие
 
-`pytest-cov` запускает coverage.py с измерением ветвей. Команда `pytest` включает покрытие и проверяет порог **94%** (`fail_under` в `pyproject.toml`). Последний полный замер: **97,45%** общего покрытия (строки + ветви). Порог выбран с запасом около 3,4 п.п. от фактического результата; он не занижен ниже минимальных 85%.
+`pytest-cov` запускает coverage.py с измерением ветвей. Команда `pytest` включает покрытие и проверяет порог **94%** (`fail_under` в `pyproject.toml`). Последний полный замер: **97,34%** общего покрытия (строки + ветви). Порог выбран с запасом около 3,4 п.п. от фактического результата; он не занижен ниже минимальных 85%.
 
 Критичные модули в последнем отчёте: `domain/channel.py`, `domain/dispatcher.py`, `channels/registry.py`, `channels/log.py`, `channels/webhook.py`, `api/idempotency.py` и `storage/memory.py` — 100%; `domain/notification.py` — 99%; `channels/http_sender.py` — 99%; `adapters/httpx_sender.py` — 91%; `api/routes.py` — 97%; `worker.py` — 97%; `api/middleware.py` — 92%; `storage/sql.py` — 91%; `api/errors.py` — 90%.
 
