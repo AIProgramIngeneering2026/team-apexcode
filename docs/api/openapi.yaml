@@ -1,11 +1,16 @@
 openapi: 3.0.3
 info:
   title: Notify API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     HTTP API сервиса уведомлений Notify.
 
-    **Единый формат ошибок.** Любая ошибка (4xx и 5xx, кроме `503` у `/health`) возвращается
+    **Проверки состояния.** `/health/live` всегда возвращает 200 и подтверждает, что процесс
+    отвечает, не обращаясь к БД. `/health/ready` выполняет `SELECT 1`: возвращает 200 при
+    доступной БД и 503 при недоступной. Восстановление соединения не требует перезапуска
+    приложения.
+
+    **Единый формат ошибок.** Любая ошибка (4xx и 5xx, кроме `503` у `/health/ready`) возвращается
     в виде `{"error": {"code", "message", "details", "correlation_id"}}` (схема `Error`).
     Поле `details` всегда объект; для ошибок валидации в нём список `fields` с проблемными полями.
 
@@ -38,28 +43,41 @@ tags:
   - name: system
 
 paths:
-  /health:
+  /health/live:
     get:
       tags: [system]
-      summary: Проверка живости сервиса и доступности БД
-      operationId: health
+      summary: Проверка живости процесса
+      operationId: healthLive
       responses:
         '200':
-          description: Сервис и БД работают
+          description: Процесс отвечает; проверка не обращается к БД
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [alive] }
+              example: { status: alive }
+
+  /health/ready:
+    get:
+      tags: [system]
+      summary: Проверка готовности и доступности БД
+      operationId: healthReady
+      responses:
+        '200':
+          description: БД доступна
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Health' }
-              example:
-                status: ok
-                checks: { database: ok }
+              example: { status: ready, checks: { database: ok } }
         '503':
           description: БД недоступна
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Health' }
-              example:
-                status: unavailable
-                checks: { database: down }
+              example: { status: unavailable, checks: { database: down } }
 
   /channels:
     get:
@@ -413,7 +431,7 @@ components:
       properties:
         status:
           type: string
-          enum: [ok, unavailable]
+          enum: [ready, unavailable]
         checks:
           type: object
           required: [database]

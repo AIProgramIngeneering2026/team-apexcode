@@ -146,9 +146,11 @@ def test_sql_listing_filters_and_paginates_newest_first(client):
 
 
 def test_health_checks_real_database(client, sql_repo, monkeypatch):
-    assert client.get("/health").status_code == 200
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/health/ready").status_code == 200
     monkeypatch.setattr(sql_repo, "ping", lambda: False)
-    assert client.get("/health").status_code == 503
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/health/ready").status_code == 503
 
 
 def test_fresh_database_is_migrated_before_app_use(tmp_path):

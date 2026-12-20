@@ -68,12 +68,47 @@ Python 3.12, FastAPI, SQLAlchemy + Alembic, SQLite → PostgreSQL, httpx, pytest
 
 ## Запуск
 
-<!-- Заполнить к практике 7. Целевое состояние: -->
+Требуется Docker Compose v2. Для локального запуска из чистого клона:
 
 ```bash
-docker compose up
-curl http://localhost:8000/health
+cp .env.example .env
+# При необходимости замените POSTGRES_PASSWORD в .env
+docker compose up --build
 ```
+
+Compose поднимает API, PostgreSQL 16 и `fake-webhook`; перед запуском API автоматически
+выполняется `alembic upgrade head`. Проверки состояния:
+
+```bash
+curl -i localhost:8000/health/live
+curl -i localhost:8000/health/ready
+```
+
+`/health/live` подтверждает, что процесс отвечает; `/health/ready` проверяет доступность БД.
+Подробный сценарий отказа и восстановления описан в [docs/health.md](docs/health.md).
+Для отправки webhook в Compose используйте URL получателя `http://fake-webhook:8080/ok`
+(режимы `/slow`, `/error503`, `/bad` доступны для демонстрации ошибок).
+
+Остановка без удаления данных: `docker compose down`. Для удаления PostgreSQL volume вместе
+с данными: `docker compose down -v`.
+
+Установка для локальной разработки и тестов:
+
+```bash
+pip install -e ".[dev,storage,api,adapters,postgres]"
+pytest
+ruff check .
+```
+
+Тесты PostgreSQL включаются переменной окружения `NOTIFY_TEST_POSTGRES_URL` (URL тестовой БД);
+без неё они пропускаются. Например:
+
+```bash
+NOTIFY_TEST_POSTGRES_URL=postgresql+psycopg://notify:password@localhost:5432/notify_test pytest tests/storage --no-cov
+```
+
+Документы: [архитектура](docs/architecture.md), [проверки здоровья](docs/health.md),
+[наблюдаемость](docs/observability.md).
 
 ## Миграции базы данных
 
@@ -140,7 +175,9 @@ ruff check .    # линтер
   - [ADR-0002](docs/adr/0002-idempotency-key-storage.md) — ключ идемпотентности хранится в таблице уведомлений;
   - [ADR-0003](docs/adr/0003-no-authentication.md) — в первой версии API без аутентификации;
   - [ADR-0004](docs/adr/0004-repository-port.md) — порт хранилища `NotificationRepository`, синхронный, один метод — одна транзакция;
-  - [ADR-0005](docs/adr/0005-webhook-receiver-contract.md) — контракт подтверждения webhook-получателя, таймауты и повторы
+  - [ADR-0005](docs/adr/0005-webhook-receiver-contract.md) — контракт подтверждения webhook-получателя, таймауты и повторы;
+  - [ADR-0006](docs/adr/0006-structured-logging-and-correlation.md) — структурированное логирование и correlation ID;
+  - [ADR-0007](docs/adr/0007-postgresql-and-compose.md) — PostgreSQL и Docker Compose
 - [docs/contract-check.md](docs/contract-check.md) — проверка контракта колодой К1–К10, раздел «Что предложил ИИ»
 - [docs/backlog.md](docs/backlog.md) — список задач (зеркало issues)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — правила веток, коммитов, review и Definition of Done

@@ -32,7 +32,8 @@ def test_main_create_uses_environment_database_and_worker_settings(tmp_path, mon
 
     with TestClient(create()) as client:
         assert captured == {"poll_interval": 0.25, "concurrency": 2}
-        assert client.get("/health").status_code == 200
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code == 200
         channels = client.get("/channels").json()["channels"]
         assert {item["name"] for item in channels} == {"log", "webhook"}
 

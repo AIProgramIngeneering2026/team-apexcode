@@ -136,3 +136,19 @@ flowchart TB
 
 - Аутентификации нет: см. [ADR-0003](adr/0003-no-authentication.md).
 - Брокера сообщений нет: очередью служит таблица `notifications` ([ADR-0001](adr/0001-background-worker.md)).
+
+
+## Развёртывание
+
+В Compose работают три контейнера: `app` (FastAPI и воркер), `postgres` (PostgreSQL 16 с
+именованным volume) и `fake-webhook` (локальный HTTP-получатель для демонстрации). Приложение
+ожидает успешный healthcheck PostgreSQL, применяет миграции командой `alembic upgrade head`,
+затем запускает API. Проверка готовности API отражает доступность PostgreSQL; liveness от БД
+не зависит. См. [ADR-0007](adr/0007-postgresql-and-compose.md) и [health.md](health.md).
+
+```mermaid
+flowchart LR
+    Client[HTTP client] --> App[app: FastAPI + worker]
+    App --> DB[(postgres: PostgreSQL 16)]
+    App --> Fake[fake-webhook:8080]
+```
