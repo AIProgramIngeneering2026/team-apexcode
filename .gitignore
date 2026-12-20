@@ -9,13 +9,12 @@ dist/
 build/
 .env
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
-.idea/
-.vscode/
 .coverage
 .coverage.*
 htmlcov/
 coverage.xml
-*.db-wal
-*.db-shm
-notify.db
+.idea/
+.vscode/

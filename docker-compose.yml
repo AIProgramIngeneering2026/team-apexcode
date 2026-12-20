@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: notify
+      POSTGRES_USER: notify
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notify -d notify"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    environment:
+      NOTIFY_DATABASE_URL: postgresql+psycopg://notify:${POSTGRES_PASSWORD:-change-me}@postgres:5432/notify
+      WORKER_POLL_INTERVAL_SECONDS: ${WORKER_POLL_INTERVAL_SECONDS:-1}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      RECOVERY_INTERVAL_SECONDS: ${RECOVERY_INTERVAL_SECONDS:-30}
+      SENDING_STALE_AFTER_SECONDS: ${SENDING_STALE_AFTER_SECONDS:-60}
+      HTTP_ATTEMPT_TIMEOUT_SECONDS: ${HTTP_ATTEMPT_TIMEOUT_SECONDS:-5}
+      HTTP_MAX_ATTEMPTS: ${HTTP_MAX_ATTEMPTS:-3}
+      HTTP_RETRY_PAUSE_SECONDS: ${HTTP_RETRY_PAUSE_SECONDS:-1}
+      HTTP_TOTAL_DEADLINE_SECONDS: ${HTTP_TOTAL_DEADLINE_SECONDS:-17}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fake-webhook:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+
+  fake-webhook:
+    image: python:3.12-slim
+    working_dir: /demo
+    volumes:
+      - ./tools/fake_webhook.py:/demo/fake_webhook.py:ro
+    command: ["python", "/demo/fake_webhook.py"]
+    expose:
+      - "8080"
+
+volumes:
+  postgres_data:
