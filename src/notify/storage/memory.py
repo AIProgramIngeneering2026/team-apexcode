@@ -7,10 +7,24 @@
 # Нужен из-за метода `list`: он затеняет встроенный `list` внутри класса (как в порте).
 from __future__ import annotations
 
+from datetime import datetime
 from threading import RLock
 
+from notify.domain.advice import (
+    AdviceDecision,
+    AdviceProposal,
+    AdviceView,
+    CreateAdviceResult,
+    DecideResult,
+    DecisionValue,
+)
 from notify.domain.channel import Attempt
-from notify.domain.errors import IdempotencyKeyConflict, NotificationNotFound
+from notify.domain.errors import (
+    AdviceNotFound,
+    DecisionConflict,
+    IdempotencyKeyConflict,
+    NotificationNotFound,
+)
 from notify.domain.notification import Notification, NotificationStatus
 from notify.domain.repository import CreateResult
 
@@ -119,3 +133,56 @@ class InMemoryNotificationRepository:
 
     def ping(self) -> bool:
         return True
+
+
+class InMemoryAdviceRepository:
+    """Реализация порта `AdviceRepository` в памяти; семантика та же, что у SQL (ADR-0008)."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self._by_id: dict[str, AdviceProposal] = {}
+        self._by_notification: dict[str, str] = {}
+        self._decisions: dict[str, AdviceDecision] = {}
+
+    def _view(self, advice_id: str) -> AdviceView:
+        return AdviceView(self._by_id[advice_id], self._decisions.get(advice_id))
+
+    def create(self, proposal: AdviceProposal) -> CreateAdviceResult:
+        with self._lock:
+            existing = self._by_notification.get(proposal.notification_id)
+            if existing is not None:
+                return CreateAdviceResult(self._view(existing), created=False)
+            self._by_id[proposal.id] = proposal
+            self._by_notification[proposal.notification_id] = proposal.id
+            return CreateAdviceResult(self._view(proposal.id), created=True)
+
+    def get(self, advice_id: str) -> AdviceView | None:
+        with self._lock:
+            return self._view(advice_id) if advice_id in self._by_id else None
+
+    def get_by_notification(self, notification_id: str) -> AdviceView | None:
+        with self._lock:
+            advice_id = self._by_notification.get(notification_id)
+            return None if advice_id is None else self._view(advice_id)
+
+    def decide(
+        self,
+        advice_id: str,
+        decision: DecisionValue,
+        comment: str,
+        decided_at: datetime,
+        correlation_id: str | None,
+    ) -> DecideResult:
+        with self._lock:
+            proposal = self._by_id.get(advice_id)
+            if proposal is None:
+                raise AdviceNotFound(advice_id=advice_id)
+            current = self._decisions.get(advice_id)
+            if current is not None:
+                if current.decision == decision and current.comment == comment:
+                    return DecideResult(self._view(advice_id), created=False)
+                raise DecisionConflict(advice_id, proposal.notification_id)
+            self._decisions[advice_id] = AdviceDecision(
+                decision, comment, decided_at, correlation_id
+            )
+            return DecideResult(self._view(advice_id), created=True)
