@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from notify.domain.advice import AdviceView
 from notify.domain.channel import Attempt
 from notify.domain.notification import Notification
 
@@ -43,4 +44,37 @@ def attempt_to_dict(number: int, a: Attempt) -> dict[str, Any]:
         "outcome": "success" if a.ok else "failure",
         "status_code": a.status_code,
         "reason": a.reason.value if a.reason else None,
+    }
+
+
+class AdviceDecisionRequest(BaseModel):
+    """Решение оператора. Лишние поля запрещены, значения только строки.
+
+    Допустимость значений (`accepted`/`rejected`, длина комментария) проверяет сервис.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    decision: str
+    comment: str
+
+
+def advice_to_dict(view: AdviceView) -> dict[str, Any]:
+    proposal, decision = view.proposal, view.decision
+    return {
+        "id": proposal.id,
+        "notification_id": proposal.notification_id,
+        "action": proposal.action.value,
+        "reason": proposal.reason,
+        "evidence": [{"field": item.field, "value": item.value} for item in proposal.evidence],
+        "confidence": proposal.confidence,
+        "status": view.status.value,
+        "created_at": proposal.created_at.isoformat(),
+        "decision": None
+        if decision is None
+        else {
+            "decision": decision.decision.value,
+            "comment": decision.comment,
+            "decided_at": decision.decided_at.isoformat(),
+        },
     }

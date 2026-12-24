@@ -15,6 +15,7 @@
 # Нужен из-за метода `list`: он затеняет встроенный `list` внутри класса (как в порте).
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -23,8 +24,24 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from notify.domain.advice import (
+    AdviceAction,
+    AdviceDecision,
+    AdviceProposal,
+    AdviceView,
+    CreateAdviceResult,
+    DecideResult,
+    DecisionValue,
+    Evidence,
+)
 from notify.domain.channel import Attempt
-from notify.domain.errors import IdempotencyKeyConflict, InvalidTransition, NotificationNotFound
+from notify.domain.errors import (
+    AdviceNotFound,
+    DecisionConflict,
+    IdempotencyKeyConflict,
+    InvalidTransition,
+    NotificationNotFound,
+)
 from notify.domain.failure import FailureReason
 from notify.domain.notification import Notification, NotificationStatus
 from notify.domain.repository import CreateResult
@@ -315,3 +332,134 @@ class SqlNotificationRepository:
         except SQLAlchemyError:
             return False
         return True
+
+
+# --- Практика 8: предложения агента и решения оператора (ADR-0008) ---
+
+_INSERT_ADVICE = text(
+    "INSERT INTO advice_proposals (id, notification_id, action, reason, evidence, confidence, "
+    "created_at, request_correlation_id) "
+    "VALUES (:id, :notification_id, :action, :reason, :evidence, :confidence, "
+    ":created_at, :request_correlation_id)"
+)
+
+_INSERT_DECISION = text(
+    "INSERT INTO advice_decisions (advice_id, decision, comment, decided_at, "
+    "decision_correlation_id) "
+    "VALUES (:advice_id, :decision, :comment, :decided_at, :decision_correlation_id)"
+)
+
+_SELECT_ADVICE = (
+    "SELECT p.id, p.notification_id, p.action, p.reason, p.evidence, p.confidence, "
+    "p.created_at, p.request_correlation_id, d.decision, d.comment, d.decided_at, "
+    "d.decision_correlation_id "
+    "FROM advice_proposals p LEFT JOIN advice_decisions d ON d.advice_id = p.id "
+)
+
+
+def _to_advice_view(row: Mapping[str, Any]) -> AdviceView:
+    proposal = AdviceProposal(
+        id=row["id"],
+        notification_id=row["notification_id"],
+        action=AdviceAction(row["action"]),
+        reason=row["reason"],
+        evidence=tuple(
+            Evidence(item["field"], item["value"]) for item in json.loads(row["evidence"])
+        ),
+        confidence=float(row["confidence"]),
+        created_at=_utc(row["created_at"]),
+        request_correlation_id=row["request_correlation_id"],
+    )
+    decision = None
+    if row["decision"] is not None:
+        decision = AdviceDecision(
+            decision=DecisionValue(row["decision"]),
+            comment=row["comment"],
+            decided_at=_utc(row["decided_at"]),
+            correlation_id=row["decision_correlation_id"],
+        )
+    return AdviceView(proposal, decision)
+
+
+class SqlAdviceRepository:
+    """SQL-реализация порта `AdviceRepository`: тот же стиль, что у `SqlNotificationRepository`."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def _load(self, where: str, params: dict[str, Any]) -> AdviceView | None:
+        with self._engine.begin() as conn:
+            row = conn.execute(text(_SELECT_ADVICE + where), params).mappings().first()
+        return None if row is None else _to_advice_view(row)
+
+    def create(self, proposal: AdviceProposal) -> CreateAdviceResult:
+        try:
+            with self._engine.begin() as conn:
+                conn.execute(
+                    _INSERT_ADVICE,
+                    {
+                        "id": proposal.id,
+                        "notification_id": proposal.notification_id,
+                        "action": proposal.action.value,
+                        "reason": proposal.reason,
+                        "evidence": json.dumps(
+                            [{"field": e.field, "value": e.value} for e in proposal.evidence],
+                            ensure_ascii=False,
+                        ),
+                        "confidence": proposal.confidence,
+                        "created_at": _iso(proposal.created_at),
+                        "request_correlation_id": proposal.request_correlation_id,
+                    },
+                )
+            return CreateAdviceResult(AdviceView(proposal), created=True)
+        except IntegrityError as error:
+            violation = error
+
+        # Нарушена уникальность (предложение на уведомление уже есть): транзакция откачена,
+        # читаем победителя в новой (в PostgreSQL иначе нельзя).
+        existing = self.get_by_notification(proposal.notification_id)
+        if existing is None:
+            raise violation  # нарушено другое ограничение (например, нет такого уведомления)
+        return CreateAdviceResult(existing, created=False)
+
+    def get(self, advice_id: str) -> AdviceView | None:
+        return self._load("WHERE p.id = :id", {"id": advice_id})
+
+    def get_by_notification(self, notification_id: str) -> AdviceView | None:
+        return self._load("WHERE p.notification_id = :id", {"id": notification_id})
+
+    def decide(
+        self,
+        advice_id: str,
+        decision: DecisionValue,
+        comment: str,
+        decided_at: datetime,
+        correlation_id: str | None,
+    ) -> DecideResult:
+        violation: IntegrityError | None = None
+        try:
+            with self._engine.begin() as conn:
+                conn.execute(
+                    _INSERT_DECISION,
+                    {
+                        "advice_id": advice_id,
+                        "decision": decision.value,
+                        "comment": comment,
+                        "decided_at": _iso(decided_at),
+                        "decision_correlation_id": correlation_id,
+                    },
+                )
+        except IntegrityError as error:
+            violation = error
+
+        view = self.get(advice_id)
+        if view is None:
+            raise AdviceNotFound(advice_id=advice_id)
+        if violation is None:
+            return DecideResult(view, created=True)
+        current = view.decision
+        if current is None:
+            raise violation  # нарушено другое ограничение, а не уникальность решения
+        if current.decision == decision and current.comment == comment:
+            return DecideResult(view, created=False)
+        raise DecisionConflict(advice_id, view.proposal.notification_id)

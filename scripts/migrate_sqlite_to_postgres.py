@@ -9,7 +9,9 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ("notifications", "delivery_attempts")
+# родитель раньше потомка: на таблицы советов (практика 8) ссылаются внешние ключи
+TABLES = ("notifications", "delivery_attempts", "advice_proposals", "advice_decisions")
+REQUIRED_TABLES = TABLES[:2]  # в БД до практики 8 таблиц советов ещё нет: переносим, если есть
 
 
 def upgrade_postgres(url: str) -> None:
@@ -26,19 +28,20 @@ def migrate(sqlite_url: str, postgres_url: str) -> dict[str, int]:
         source_inspector = inspect(source)
         target_inspector = inspect(target)
         source_tables = set(source_inspector.get_table_names())
-        if any(table not in source_tables for table in TABLES):
+        if any(table not in source_tables for table in REQUIRED_TABLES):
             raise RuntimeError("Source database is missing Notify tables")
+        copied = [table for table in TABLES if table in source_tables]
         with source.connect() as source_conn:
             expected = {
                 table: source_conn.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
-                for table in TABLES
+                for table in copied
             }
         with target.begin() as conn:
             for table in TABLES:
                 current = conn.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
                 if current:
                     raise RuntimeError("Target database must be empty before migration")
-            for table in TABLES:
+            for table in copied:
                 source_columns = {column["name"] for column in source_inspector.get_columns(table)}
                 target_columns = {column["name"] for column in target_inspector.get_columns(table)}
                 columns = sorted(source_columns & target_columns)
@@ -49,7 +52,7 @@ def migrate(sqlite_url: str, postgres_url: str) -> dict[str, int]:
                     ).mappings()
                     batch = [dict(row) for row in rows]
                 for row in batch:
-                    for column in ("created_at", "updated_at", "started_at"):
+                    for column in ("created_at", "updated_at", "started_at", "decided_at"):
                         if column in row and isinstance(row[column], str):
                             row[column] = datetime.fromisoformat(row[column])
                     if "ok" in row:
@@ -68,7 +71,7 @@ def migrate(sqlite_url: str, postgres_url: str) -> dict[str, int]:
             )
         actual = {}
         with target.connect() as conn:
-            for table in TABLES:
+            for table in copied:
                 actual[table] = conn.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
         if actual != expected:
             raise RuntimeError(f"Row count mismatch: expected {expected}, got {actual}")

@@ -16,9 +16,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
 from notify.domain.errors import (
+    AdviceNotFound,
+    AdvisorInvalidResponse,
+    DecisionConflict,
     IdempotencyKeyConflict,
     InvalidParams,
     InvalidTransition,
+    NotificationNotAnalyzable,
+    NotificationNotFinished,
     NotificationNotFound,
     NotifyError,
     UnknownChannel,
@@ -31,13 +36,20 @@ STATUS_BY_CODE = {
     "bad_request": 400,
     "missing_idempotency_key": 400,
     "not_found": 404,
+    "advice_not_found": 404,
     "method_not_allowed": 405,
     "idempotency_key_conflict": 409,
     "invalid_transition": 409,
+    "notification_not_finished": 409,
+    "notification_not_analyzable": 409,
+    "decision_conflict": 409,
     "payload_too_large": 413,
     "unknown_channel": 422,
     "invalid_params": 422,
     "internal_error": 500,
+    "advisor_unavailable": 502,
+    "advisor_invalid_response": 502,
+    "advisor_timeout": 504,
 }
 
 
@@ -85,6 +97,14 @@ def _domain_details(exc: NotifyError) -> dict[str, Any]:
         return {"notification_id": exc.notification_id}
     if isinstance(exc, IdempotencyKeyConflict):
         return {"header": "Idempotency-Key"}
+    if isinstance(exc, NotificationNotFinished | NotificationNotAnalyzable):
+        return {"notification_id": exc.notification_id, "current_status": exc.current_status}
+    if isinstance(exc, AdviceNotFound):
+        return {"notification_id": exc.notification_id} if exc.notification_id else {}
+    if isinstance(exc, DecisionConflict):
+        return {"advice_id": exc.advice_id}
+    if isinstance(exc, AdvisorInvalidResponse):
+        return {"violation": exc.violation}  # код из закрытого списка, текст агента не возвращается
     return {}
 
 

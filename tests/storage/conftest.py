@@ -34,3 +34,9 @@ def _load() -> list:
 @pytest.fixture(params=_load(), ids=lambda module: module.NAME)
 def repo(request, tmp_path):
     return request.param.make(tmp_path)
+
+
+@pytest.fixture(params=_load(), ids=lambda module: module.NAME)
+def stores(request, tmp_path):
+    """Пара `(repo, advice_repo)` на общем хранилище: советы привязаны к уведомлениям (ADR-0008)."""
+    return request.param.make_advice(tmp_path)

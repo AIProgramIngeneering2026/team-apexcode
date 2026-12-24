@@ -79,3 +79,84 @@ class NotificationNotFound(NotifyError):
     def __init__(self, notification_id: str) -> None:
         self.notification_id = notification_id
         super().__init__("Notification not found")
+
+
+# --- Практика 8: советы агента и решения оператора (ADR-0008) ---
+
+
+class NotificationNotFinished(NotifyError):
+    """Анализ запрошен для уведомления, которое ещё в `accepted` или `sending`."""
+
+    code = "notification_not_finished"
+
+    def __init__(self, notification_id: str, current_status: str) -> None:
+        self.notification_id = notification_id
+        self.current_status = current_status
+        super().__init__("Notification is not finished yet")
+
+
+class NotificationNotAnalyzable(NotifyError):
+    """Анализ запрошен для уведомления, которое нельзя анализировать (`cancelled`)."""
+
+    code = "notification_not_analyzable"
+
+    def __init__(self, notification_id: str, current_status: str) -> None:
+        self.notification_id = notification_id
+        self.current_status = current_status
+        super().__init__("Notification cannot be analyzed in its current status")
+
+
+class AdviceNotFound(NotifyError):
+    """Предложения нет: ни по `advice_id`, ни по уведомлению.
+
+    Неизвестный `advice_id` и значение неверного формата неотличимы.
+    """
+
+    code = "advice_not_found"
+
+    def __init__(self, advice_id: str | None = None, notification_id: str | None = None) -> None:
+        self.advice_id = advice_id
+        self.notification_id = notification_id
+        super().__init__("Advice not found")
+
+
+class DecisionConflict(NotifyError):
+    """Решение по предложению уже записано, а выбор или комментарий другие."""
+
+    code = "decision_conflict"
+
+    def __init__(self, advice_id: str, notification_id: str | None = None) -> None:
+        self.advice_id = advice_id
+        self.notification_id = notification_id
+        super().__init__("Decision for this advice was already recorded with different content")
+
+
+class AdvisorTimeout(NotifyError):
+    """Агент не ответил за отведённое время."""
+
+    code = "advisor_timeout"
+
+    def __init__(self) -> None:
+        super().__init__("Advisor did not respond in time")
+
+
+class AdvisorUnavailable(NotifyError):
+    """Агент завершился исключением."""
+
+    code = "advisor_unavailable"
+
+    def __init__(self) -> None:
+        super().__init__("Advisor is unavailable")
+
+
+class AdvisorInvalidResponse(NotifyError):
+    """Ответ агента не прошёл проверку; `violation` — код нарушения из закрытого списка.
+
+    Текст и значения из ответа агента в ошибку не попадают.
+    """
+
+    code = "advisor_invalid_response"
+
+    def __init__(self, violation: str) -> None:
+        self.violation = violation
+        super().__init__("Advisor response did not pass validation")

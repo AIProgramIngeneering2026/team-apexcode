@@ -190,6 +190,78 @@ class Channel(ABC):
 
 Известное ограничение: адреса внутренней сети (SSRF) не блокируются, см. раздел «Чего в системе нет» в README.
 
+---
+
+## Tool анализа: `Advisor` (практика 8)
+
+Второй вид Tool: не доставляет сообщение, а **предлагает оператору следующий шаг** по завершённому уведомлению ([ADR-0008](adr/0008-advisor-proposals.md)). Порт `Advisor` лежит в ядре (`domain/advice.py`), mock-реализация `MockAdvisor` вне ядра (`adapters/mock_advisor.py`): ответы заранее подготовлены, LLM, сеть и ключи не нужны.
+
+```python
+class Advisor(Protocol):
+    name: str
+    def advise(self, context: dict) -> dict: ...
+```
+
+### Что Advisor получает
+
+Только разрешённые поля (`build_context`). Остальное в контекст не попадает:
+
+| Поле | Смысл |
+|---|---|
+| `channel` | имя канала |
+| `status` | `delivered` или `failed` |
+| `failure_reason`, `failure_detail` | причина отказа и пояснение (без тела ответа получателя), `null` для `delivered` |
+| `attempts_count` | число попыток |
+| `attempts[]` | `number`, `outcome`, `status_code`, `reason`, `duration_ms` |
+
+Не передаются: `recipient` (в URL бывает токен), `message`, `id`, ключ идемпотентности, `request_hash`, correlation ID, временные метки. Агент получает копию контекста и не может изменить то, по чему проверяется его ответ.
+
+### Что Advisor возвращает
+
+Ровно четыре поля; любое другое (например, `decision`, `status`, `comment`) отклоняется:
+
+```json
+{
+  "action": "check_delivery",
+  "reason": "Ответ получателя не получен. Перед повтором стоит сверить доставку.",
+  "evidence": [{"field": "failure_reason", "value": "timeout"}],
+  "confidence": 0.8
+}
+```
+
+- `action` — из закрытого перечня: `check_delivery`, `fix_recipient`, `retry_with_new_key`, `contact_receiver_owner`, `escalate_internal`, `no_action`. Для `delivered` допустим только `no_action`.
+- `reason` — непустая строка до 500 символов.
+- `evidence` — от 1 до 10 фактов `{field, value}`. `field` — путь в контексте (`failure_reason`, `status`, `attempts_count`, `attempts.0.status_code`, ...), `value` совпадает со значением контекста с учётом типа.
+- `confidence` — число от 0 до 1 включительно (`bool`, `NaN` и `inf` не принимаются).
+
+### Кто проверяет и что делает при отказе
+
+Ответ проверяет код (`validate_advice`), а не агент и не БД. Нарушение даёт `AdvisorInvalidResponse(violation)`; HTTP `502 advisor_invalid_response`, в `details` только код:
+
+| `violation` | Условие |
+|---|---|
+| `not_an_object` | ответ не объект |
+| `forbidden_field` | есть поле вне четырёх разрешённых |
+| `missing_field` | нет одного из четырёх полей |
+| `unknown_action` | действие не из перечня |
+| `action_not_allowed_for_status` | действие недопустимо для статуса |
+| `empty_reason`, `reason_too_long` | обоснование пусто или длиннее 500 символов |
+| `bad_evidence` | `evidence` не список из 1–10 объектов `{field, value}` |
+| `evidence_mismatch` | поля нет в контексте или значение не совпадает |
+| `bad_confidence` | не число или вне диапазона 0–1 |
+
+| Ситуация | Исключение и ответ API | Что сохраняется |
+|---|---|---|
+| Агент не ответил за `ADVISOR_TIMEOUT_SECONDS` (по умолчанию 5 с) | `AdvisorTimeout`, `504 advisor_timeout` | ничего |
+| Агент бросил исключение | `AdvisorUnavailable`, `502 advisor_unavailable` (текст исключения не возвращается) | ничего |
+| Ответ не прошёл проверку | `AdvisorInvalidResponse`, `502 advisor_invalid_response` | ничего |
+
+После любого отказа исходный результат Job остаётся доступен, анализ можно запросить снова. Решение оператора и его комментарий хранятся отдельно от ответа агента.
+
+### Что Advisor не делает
+
+Не пишет в хранилище, не вызывает каналы и `Dispatcher`, не меняет уведомление, не принимает решение за оператора. Принятое предложение ничего не выполняет.
+
 ## Как контракт расширяется
 
 Третий Tool (`TelegramChannel`, если хватит времени) подключается так же: реализует `validate_recipient` и `send`, регистрируется в `Registry`. Правки `Dispatcher`, API и этого контракта не требуются, кроме строки в таблице каналов.
