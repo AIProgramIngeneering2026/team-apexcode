@@ -4,7 +4,6 @@
 и превращается в 409 обработчиком из errors.py.
 """
 
-import json
 import logging
 
 from fastapi import APIRouter, Query, Request
@@ -12,8 +11,8 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from notify.api.errors import ApiError
 from notify.api.idempotency import request_hash, validate_key
+from notify.api.parsing import payload_error, read_json_object
 from notify.api.schemas import (
     NotificationCreate,
     attempt_to_dict,
@@ -37,33 +36,13 @@ def build_router(repo: NotificationRepository, registry: Registry) -> APIRouter:
         responses={200: {}, 400: {}, 409: {}, 413: {}, 422: {}, 500: {}},
     )
     async def create_notification(request: Request):
-        raw = await request.body()
-        try:
-            payload = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            raise ApiError("bad_request", "Request body is not valid JSON") from None
-        if not isinstance(payload, dict):
-            raise ApiError("bad_request", "Request body must be a JSON object")
+        payload = await read_json_object(request)
 
         key = validate_key(request.headers.get("Idempotency-Key"))
         try:
             data = NotificationCreate.model_validate(payload)
         except ValidationError as exc:
-            fields = []
-            for error in exc.errors():
-                location = error.get("loc", ())
-                field = str(location[0]) if location else "request"
-                fields.append(
-                    {
-                        "field": field,
-                        "problem": "missing, invalid, or unexpected field",
-                    }
-                )
-            raise ApiError(
-                "invalid_params",
-                "Request parameters are invalid",
-                {"fields": fields},
-            ) from None
+            raise payload_error(exc) from None
 
         channel = registry.get(data.channel)
         errors = channel.validate(data.recipient, data.message)

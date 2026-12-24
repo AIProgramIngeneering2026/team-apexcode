@@ -7,7 +7,7 @@
 - жизненный цикл уведомления и запрещённые переходы — [state-machine.md](state-machine.md);
 - контракт канала (Tool) и два канала — [tool-contract.md](tool-contract.md);
 - контракт API — [api/openapi.yaml](api/openapi.yaml);
-- решения — [ADR-0001 фоновый воркер](adr/0001-background-worker.md), [ADR-0002 ключ идемпотентности](adr/0002-idempotency-key-storage.md), [ADR-0003 без аутентификации](adr/0003-no-authentication.md), [ADR-0004 порт хранилища](adr/0004-repository-port.md), [ADR-0005 контракт webhook-получателя](adr/0005-webhook-receiver-contract.md), [ADR-0006 журнал и корреляция](adr/0006-structured-logging-and-correlation.md);
+- решения — [ADR-0001 фоновый воркер](adr/0001-background-worker.md), [ADR-0002 ключ идемпотентности](adr/0002-idempotency-key-storage.md), [ADR-0003 без аутентификации](adr/0003-no-authentication.md), [ADR-0004 порт хранилища](adr/0004-repository-port.md), [ADR-0005 контракт webhook-получателя](adr/0005-webhook-receiver-contract.md), [ADR-0006 журнал и корреляция](adr/0006-structured-logging-and-correlation.md), [ADR-0007 PostgreSQL и Compose](adr/0007-postgresql-and-compose.md), [ADR-0008 советы агента и решения оператора](adr/0008-advisor-proposals.md);
 - проверка контракта колодой — [contract-check.md](contract-check.md);
 - журнал событий и связь запросов — [observability.md](observability.md), [ADR-0006](adr/0006-structured-logging-and-correlation.md), разбор отказа по журналу — [incident-analysis.md](incident-analysis.md).
 
@@ -123,7 +123,39 @@ flowchart TB
 | HttpSender | Порт в ядре, подключается к `WebhookChannel` (и `TelegramChannel`, у каждого свой экземпляр): timeout, повторы, классификация ответа, лимит чтения. Реализация на httpx (`HttpxSender`) лежит вне ядра (`src/notify/adapters/httpx_sender.py`): проверяет контракт подтверждения, ограничивает время и повторы; в тестах подставляется fake или `httpx.MockTransport` | httpx и нюансы транспорта; снаружи канала не виден |
 | NotificationRepository (порт) | Операции над уведомлениями и попытками, включая условные переходы и вставку с проверкой уникальности ключа; один метод — одна транзакция ([ADR-0004](adr/0004-repository-port.md)) | Что за СУБД и как устроен SQL |
 | Storage | Реализация порта: таблица `notifications` (с `idempotency_key` UNIQUE и `request_hash`) и `delivery_attempts`; миграции Alembic | SQLite или PostgreSQL, ORM-маппинг |
+| AdviceService (`domain/advice_service.py`) | Анализ завершённого уведомления: проверяет существование и состояние, строит контекст по списку разрешённых полей, вызывает `Advisor` с таймаутом, проверяет ответ (`validate_advice`), сохраняет предложение; записывает решение оператора. Уведомление только читает ([ADR-0008](adr/0008-advisor-proposals.md)) | Какой агент отвечает, как хранятся предложения |
+| Advisor (порт) и MockAdvisor | Tool анализа: `advise(context) → совет`; `MockAdvisor` (`adapters/mock_advisor.py`) отвечает заранее подготовленными ответами, без LLM и сети; контракт — [tool-contract.md](tool-contract.md) | Откуда берётся совет |
+| AdviceRepository (порт), `advice_proposals`, `advice_decisions` | Один метод — одна транзакция; уникальность предложения на уведомление и первого решения обеспечивает БД; реализации `InMemoryAdviceRepository` и `SqlAdviceRepository` | SQLite или PostgreSQL, SQL |
 | Observability (`notify.observability`) | События `job.*` и `http.request.completed` в JSON, контекст `correlation_id`/`job_id`, настройка из `LOG_LEVEL` и `LOG_FORMAT`; зависит только от стандартной библиотеки, поэтому им пользуются все слои | Формат вывода и то, какие поля попадают в запись ([observability.md](observability.md)) |
+
+## Советы агента и решения оператора (практика 8)
+
+```mermaid
+flowchart LR
+    op["Оператор"]
+    subgraph proc["Процесс приложения"]
+        routes["HTTP API<br/>advice_routes"]
+        svc["AdviceService"]
+        val["validate_advice"]
+        adv(("Advisor<br/>порт"))
+        mock["MockAdvisor"]
+        nrepo(("NotificationRepository"))
+        arepo(("AdviceRepository"))
+    end
+    db[("БД: notifications,<br/>advice_proposals, advice_decisions")]
+
+    op -- "POST advice, POST decision, GET advice" --> routes
+    routes -- "analyze, decide, get" --> svc
+    svc -- "get, attempts (только чтение)" --> nrepo
+    svc -- "advise(context) с таймаутом" --> adv
+    svc -- "проверка ответа" --> val
+    svc -- "create, decide, get" --> arepo
+    adv -. "реализует" .- mock
+    nrepo -- "SQL" --> db
+    arepo -- "SQL" --> db
+```
+
+Сервис не вызывает ни `Dispatcher`, ни каналы, ни `claim/cancel/finish`: совет и решение не меняют уведомление и не запускают отправку. Агент видит только разрешённый контекст, а его ответ проходит проверку кодом до записи в БД.
 
 ## Как архитектура защищена от изменений
 
@@ -131,6 +163,7 @@ flowchart TB
 - Смена БД: затрагивает только `Storage` и миграции.
 - Вынос воркера в отдельный процесс (условие пересмотра ADR-0001): `Worker`, `Recovery` и `Dispatcher` переезжают как есть, потому что общаются с остальными только через репозиторий.
 - LLM во втором семестре встаёт перед `HTTP API` и выбирает канал из `GET /channels`; ядро не меняется.
+- Настоящий агент вместо mock: реализация порта `Advisor` в `adapters/` и переключение в `notify.main`; сервис, проверка ответа и хранилище не меняются.
 
 ## Что не показано намеренно
 

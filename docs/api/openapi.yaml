@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Notify API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     HTTP API сервиса уведомлений Notify.
 
@@ -34,12 +34,24 @@ info:
     **Неожиданные ошибки сервера** возвращаются как `500 internal_error` в том же формате.
     Сбой внешнего получателя на запросы клиента к API не влияет: он виден только в статусе
     уведомления (`failed` и причина).
+
+    **Советы агента и решения оператора** (ADR-0008). Оператор запрашивает анализ завершённого
+    уведомления (`POST /notifications/{id}/advice`), агент предлагает следующий шаг, сервис
+    проверяет ответ и сохраняет предложение со статусом `pending_decision`. Оператор принимает
+    или отклоняет его с обязательным комментарием (`POST /advice/{advice_id}/decision`). Совет и
+    решение не меняют статус, причину и попытки уведомления и не запускают отправку.
+    Существующие операции над уведомлениями не изменились. Сбой агента — другая зависимость,
+    чем получатель webhook: таймаут даёт `504 advisor_timeout`, исключение агента —
+    `502 advisor_unavailable`, ответ, не прошедший проверку, — `502 advisor_invalid_response`;
+    во всех случаях предложение не сохраняется, и анализ можно запросить снова. Если сервис
+    запущен с `ADVISOR=off`, этих операций в нём нет (`404 not_found`).
 servers:
   - url: http://localhost:8000
     description: Локальный запуск
 
 tags:
   - name: notifications
+  - name: advice
   - name: system
 
 paths:
@@ -282,6 +294,123 @@ paths:
         '409': { $ref: '#/components/responses/InvalidTransition' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /notifications/{id}/advice:
+    post:
+      tags: [advice]
+      summary: Запросить совет агента по завершённому уведомлению
+      description: |
+        Порядок проверок: уведомление существует (`404`) → оно в `delivered` или `failed`
+        (`409 notification_not_finished` для `accepted` и `sending`, `409 notification_not_analyzable`
+        для `cancelled`) → предложение уже есть (`200`, агент не вызывается) → вызов агента
+        (`504`, `502`) → проверка ответа (`502 advisor_invalid_response`) → сохранение (`201`).
+        Агент получает только разрешённые поля уведомления: без `recipient` и `message`.
+        Два одновременных запроса дают одно предложение: оба клиента получают один `id`.
+        Совет не меняет уведомление и не запускает отправку.
+      operationId: requestAdvice
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+        - in: header
+          name: X-Correlation-ID
+          required: false
+          description: Идентификатор запроса для диагностики; если не передан, генерируется сервисом
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '201':
+          description: Предложение создано, ожидает решения оператора
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Advice' }
+        '200':
+          description: Предложение для этого уведомления уже есть; возвращено оно же в текущем состоянии
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Advice' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/AdviceConflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '502': { $ref: '#/components/responses/AdvisorFailure' }
+        '504': { $ref: '#/components/responses/AdvisorTimeout' }
+
+    get:
+      tags: [advice]
+      summary: Получить предложение и решение по уведомлению
+      description: |
+        Предложение хранится в БД и доступно после перезапуска. Для уведомления, у которого
+        анализ не запрашивался (в том числе созданного до обновления), — `404 advice_not_found`.
+      operationId: getAdvice
+      parameters:
+        - $ref: '#/components/parameters/NotificationId'
+      responses:
+        '200':
+          description: Предложение и решение оператора (если оно принято)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Advice' }
+        '404': { $ref: '#/components/responses/AdviceNotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /advice/{advice_id}/decision:
+    post:
+      tags: [advice]
+      summary: Принять или отклонить предложение
+      description: |
+        Порядок проверок: размер тела (`413`) → валидность JSON (`400 bad_request`) → форма
+        тела и значения (`422 invalid_params`) → предложение существует (`404 advice_not_found`) →
+        запись. Первое сохранённое решение окончательно. Повтор с тем же выбором и тем же
+        комментарием возвращает `200` с сохранёнными данными и прежним временем решения;
+        другой выбор или другой комментарий — `409 decision_conflict`. Два одновременных
+        противоположных решения: сохраняется одно, второй клиент получает `409`.
+        Принятие фиксирует согласие оператора и ничего не выполняет: уведомление не
+        отправляется повторно и не меняется. Аутентификации нет (ADR-0003), личность
+        оператора не фиксируется.
+      operationId: recordAdviceDecision
+      parameters:
+        - in: path
+          name: advice_id
+          required: true
+          description: |
+            Идентификатор предложения (UUID). Любой `advice_id`, которого нет, включая значение
+            неверного формата, даёт `404 advice_not_found`.
+          schema: { type: string }
+        - in: header
+          name: X-Correlation-ID
+          required: false
+          description: Идентификатор запроса для диагностики; если не передан, генерируется сервисом
+          schema: { type: string, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdviceDecisionRequest' }
+            example:
+              decision: accepted
+              comment: "Сверю с журналом провайдера"
+      responses:
+        '201':
+          description: Решение записано
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Advice' }
+        '200':
+          description: Повтор того же решения (тот же выбор и комментарий); возвращены сохранённые данные
+          headers:
+            X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Advice' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/AdviceNotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   headers:
     CorrelationId:
@@ -425,6 +554,93 @@ components:
           enum: [timeout, rejected_by_receiver, receiver_error, bad_response, invalid_params, internal_error, null]
           description: Причина (см. схему `AttemptFailureReason`); задана только при `outcome = failure`
 
+    AdviceAction:
+      type: string
+      description: |
+        Закрытый перечень рекомендаций агента. Для `delivered` допустим только `no_action`.
+      enum:
+        - check_delivery
+        - fix_recipient
+        - retry_with_new_key
+        - contact_receiver_owner
+        - escalate_internal
+        - no_action
+
+    AdviceStatus:
+      type: string
+      description: Вычисляется из наличия решения оператора
+      enum: [pending_decision, accepted, rejected]
+
+    AdviceEvidence:
+      type: object
+      required: [field, value]
+      additionalProperties: false
+      description: |
+        Факт из контекста, переданного агенту. `field` — путь в контексте
+        (`failure_reason`, `status`, `attempts_count`, `attempts.0.status_code`, ...),
+        `value` совпадает со значением контекста.
+      properties:
+        field: { type: string, example: failure_reason }
+        value:
+          description: Скалярное значение поля контекста (строка, число, логическое или null)
+          example: timeout
+
+    AdviceDecisionRequest:
+      type: object
+      required: [decision, comment]
+      additionalProperties: false
+      properties:
+        decision:
+          type: string
+          enum: [accepted, rejected]
+        comment:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: После удаления пробелов по краям 1–1000 символов
+
+    Advice:
+      type: object
+      required: [id, notification_id, action, reason, evidence, confidence, status, created_at, decision]
+      properties:
+        id: { type: string, format: uuid }
+        notification_id: { type: string, format: uuid }
+        action: { $ref: '#/components/schemas/AdviceAction' }
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        evidence:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: '#/components/schemas/AdviceEvidence' }
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Уверенность агента. Даже при 1 решение принимает оператор
+        status: { $ref: '#/components/schemas/AdviceStatus' }
+        created_at: { type: string, format: date-time }
+        decision:
+          type: object
+          nullable: true
+          description: Решение оператора; `null`, пока предложение ожидает решения
+          required: [decision, comment, decided_at]
+          properties:
+            decision:
+              type: string
+              enum: [accepted, rejected]
+            comment:
+              type: string
+              minLength: 1
+              maxLength: 1000
+              description: Объяснение оператора; хранится отдельно от ответа агента
+            decided_at:
+              type: string
+              format: date-time
+              description: Серверное время записи решения; при повторе не меняется
+
     Health:
       type: object
       required: [status, checks]
@@ -472,6 +688,13 @@ components:
                 - invalid_transition
                 - payload_too_large
                 - internal_error
+                - notification_not_finished
+                - notification_not_analyzable
+                - advice_not_found
+                - decision_conflict
+                - advisor_timeout
+                - advisor_unavailable
+                - advisor_invalid_response
             message:
               type: string
               description: Человекочитаемое описание
@@ -481,7 +704,11 @@ components:
               description: |
                 Контекст ошибки. Для `invalid_params` — `{"fields": [FieldProblem, ...]}`,
                 для `invalid_transition` — `notification_id`, `current_status`, `requested_status`,
-                для `unknown_channel` — `channel` и `available`. Если нечего добавить, пустой объект.
+                для `unknown_channel` — `channel` и `available`, для `notification_not_finished` и
+                `notification_not_analyzable` — `notification_id` и `current_status`, для
+                `decision_conflict` — `advice_id`, для `advisor_invalid_response` — `violation`
+                (код нарушения; текст ответа агента не возвращается). Если нечего добавить,
+                пустой объект.
             correlation_id:
               type: string
               description: Идентификатор запроса для диагностики по логам
@@ -602,6 +829,98 @@ components:
                     fields:
                       - { field: status, problem: "unexpected field" }
                   correlation_id: "a1b2c3d4"
+
+    AdviceNotFound:
+      description: Предложения нет (анализ не запрашивался) или неизвестный `advice_id`, в том числе неверного формата
+      headers:
+        X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: advice_not_found
+              message: "Advice not found"
+              details: { notification_id: "7b1f6f5e-2f4a-4a43-8f8e-6a1c2d3e4f50" }
+              correlation_id: "a1b2c3d4"
+
+    AdviceConflict:
+      description: Анализ невозможен в текущем состоянии уведомления
+      headers:
+        X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            notification_not_finished:
+              value:
+                error:
+                  code: notification_not_finished
+                  message: "Notification is not finished yet"
+                  details:
+                    notification_id: "7b1f6f5e-2f4a-4a43-8f8e-6a1c2d3e4f50"
+                    current_status: sending
+                  correlation_id: "a1b2c3d4"
+            notification_not_analyzable:
+              value:
+                error:
+                  code: notification_not_analyzable
+                  message: "Notification cannot be analyzed in its current status"
+                  details:
+                    notification_id: "7b1f6f5e-2f4a-4a43-8f8e-6a1c2d3e4f50"
+                    current_status: cancelled
+                  correlation_id: "a1b2c3d4"
+
+    DecisionConflict:
+      description: Решение уже записано, а выбор или комментарий другие
+      headers:
+        X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: decision_conflict
+              message: "Decision for this advice was already recorded with different content"
+              details: { advice_id: "c3f1d6a0-5b71-4c2e-9d20-1f0a7c6e8b44" }
+              correlation_id: "a1b2c3d4"
+
+    AdvisorFailure:
+      description: Агент недоступен или его ответ не прошёл проверку; предложение не сохранено
+      headers:
+        X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            advisor_invalid_response:
+              value:
+                error:
+                  code: advisor_invalid_response
+                  message: "Advisor response did not pass validation"
+                  details: { violation: forbidden_field }
+                  correlation_id: "a1b2c3d4"
+            advisor_unavailable:
+              value:
+                error:
+                  code: advisor_unavailable
+                  message: "Advisor is unavailable"
+                  details: {}
+                  correlation_id: "a1b2c3d4"
+
+    AdvisorTimeout:
+      description: Агент не ответил вовремя; предложение не сохранено
+      headers:
+        X-Correlation-ID: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: advisor_timeout
+              message: "Advisor did not respond in time"
+              details: {}
+              correlation_id: "a1b2c3d4"
 
     InternalError:
       description: Внутренняя ошибка сервера
