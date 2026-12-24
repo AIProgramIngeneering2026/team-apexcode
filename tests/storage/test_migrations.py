@@ -33,7 +33,13 @@ def columns(path: Path, table: str) -> dict[str, tuple[str, bool]]:
 def test_upgrade_creates_tables_on_empty_database(tmp_path):
     path = tmp_path / "notify.db"
     upgrade(db_url(tmp_path))
-    assert table_names(path) == {"alembic_version", "notifications", "delivery_attempts"}
+    assert table_names(path) == {
+        "alembic_version",
+        "notifications",
+        "delivery_attempts",
+        "advice_proposals",
+        "advice_decisions",
+    }
 
     notifications = columns(path, "notifications")
     assert set(notifications) == {
@@ -114,6 +120,8 @@ def test_upgrade_is_idempotent(tmp_path):
         "alembic_version",
         "notifications",
         "delivery_attempts",
+        "advice_proposals",
+        "advice_decisions",
     }
 
 
