@@ -89,6 +89,7 @@ class CorrelationIdMiddleware:
             duration_ms=round((time.perf_counter() - started) * 1000),
             error_code=error_code,
             job_id=state.get("job_id"),
+            advice_id=state.get("advice_id"),
         )
 
 

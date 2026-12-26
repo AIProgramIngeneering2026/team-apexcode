@@ -6,6 +6,7 @@
 """
 
 import copy
+import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from notify.domain.errors import (
     AdvisorInvalidResponse,
     AdvisorTimeout,
     AdvisorUnavailable,
+    DecisionConflict,
     InvalidParams,
     NotificationNotAnalyzable,
     NotificationNotFinished,
@@ -35,6 +37,9 @@ from notify.domain.errors import (
 )
 from notify.domain.notification import NotificationStatus
 from notify.domain.repository import NotificationRepository
+from notify.observability import log_event
+
+logger = logging.getLogger(__name__)
 
 _S = NotificationStatus
 
@@ -90,11 +95,20 @@ class AdviceService:
 
         existing = self._advice.get_by_notification(notification.id)
         if existing is not None:
+            log_event(logger, "advice.replayed", logging.INFO, operation="analyze_job",
+                      outcome="replayed", job_id=notification.id, advice_id=existing.proposal.id)
             return AdviceResult(existing, created=False)
 
         context = build_context(notification, self._repo.attempts(notification.id))
-        raw = self._call_advisor(context)
-        advice = validate_advice(raw, context, notification.status.value)
+        try:
+            raw = self._call_advisor(context)
+            advice = validate_advice(raw, context, notification.status.value)
+        except (AdvisorInvalidResponse, AdvisorTimeout, AdvisorUnavailable) as exc:
+            log_event(logger, "advice.rejected", logging.WARNING, operation="analyze_job",
+                      outcome="rejected", job_id=notification.id, error_code=exc.code,
+                      violation=getattr(exc, "violation", None),
+                      exc_type=type(exc).__name__ if isinstance(exc, AdvisorUnavailable) else None)
+            raise
         proposal = AdviceProposal.create(
             notification_id=notification.id,
             action=advice.action,
@@ -105,6 +119,14 @@ class AdviceService:
             created_at=self._clock(),
         )
         result = self._advice.create(proposal)
+        if result.created:
+            log_event(logger, "advice.created", logging.INFO, operation="analyze_job",
+                      outcome="created", job_id=notification.id,
+                      advice_id=result.view.proposal.id, action=result.view.proposal.action.value,
+                      request_correlation_id=correlation_id)
+        else:
+            log_event(logger, "advice.replayed", logging.INFO, operation="analyze_job",
+                      outcome="replayed", job_id=notification.id, advice_id=result.view.proposal.id)
         return AdviceResult(result.view, result.created)
 
     def get(self, notification_id: str) -> AdviceView:
@@ -126,9 +148,33 @@ class AdviceService:
     ) -> DecideResult:
         """Записывает решение. Первое решение окончательно; повтор того же возвращает его."""
         value, text = self._validate_decision(decision, comment)
-        if self._advice.get(advice_id) is None:
+        current = self._advice.get(advice_id)
+        if current is None:
             raise AdviceNotFound(advice_id=advice_id)
-        return self._advice.decide(advice_id, value, text, self._clock(), correlation_id)
+        try:
+            result = self._advice.decide(advice_id, value, text, self._clock(), correlation_id)
+        except DecisionConflict:
+            log_event(logger, "advice.decision_conflict", logging.WARNING,
+                      operation="decide_advice", outcome="conflict",
+                      error_code="decision_conflict", job_id=current.proposal.notification_id,
+                      advice_id=advice_id)
+            raise
+        event = "advice.decision_replayed" if not result.created else "advice.decision_saved"
+        outcome = "replayed" if not result.created else "saved"
+        saved_decision = (
+            result.view.decision.decision.value if result.view.decision else value.value
+        )
+        log_event(
+            logger,
+            event,
+            logging.INFO,
+            operation="decide_advice",
+            outcome=outcome,
+            job_id=result.view.proposal.notification_id,
+            advice_id=advice_id,
+            decision=saved_decision,
+        )
+        return result
 
     @staticmethod
     def _validate_decision(decision: Any, comment: Any) -> tuple[DecisionValue, str]:
