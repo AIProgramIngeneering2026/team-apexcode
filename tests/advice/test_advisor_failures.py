@@ -3,9 +3,10 @@ from threading import Event
 
 import pytest
 
-from notify.adapters.mock_advisor import MockAdvisor
 from tests.advice.conftest import finish_job
 from tests.advice.helpers import analyze, assert_error
+
+from notify.adapters.mock_advisor import MockAdvisor
 
 
 def invalid_advice(**extra):

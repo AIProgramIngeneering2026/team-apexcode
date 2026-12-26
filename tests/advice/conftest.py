@@ -7,6 +7,8 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.storage.helpers import make_sql_repo
+
 from notify.adapters.mock_advisor import MockAdvisor
 from notify.api.app import create_app
 from notify.channels.http_sender import FakeSender
@@ -19,7 +21,6 @@ from notify.domain.failure import FailureReason
 from notify.storage.memory import InMemoryAdviceRepository, InMemoryNotificationRepository
 from notify.storage.sql import SqlAdviceRepository
 from notify.worker import Worker
-from tests.storage.helpers import make_sql_repo
 
 
 class ManagedClock:

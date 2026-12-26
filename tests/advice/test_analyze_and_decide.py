@@ -65,7 +65,7 @@ def test_analyze_unfinished_cancelled_and_unknown_jobs_does_not_call_advisor(sta
 
 def test_decision_replay_preserves_decided_at_after_clock_moves_and_strips_comment(stack):
     nid = finish_job(stack)
-    analyze(stack.client, nid)
+    aid = analyze(stack.client, nid).json()["id"]
     first = decide(stack.client, aid, "accepted", "  Сверю журнал  ")
     stack.clock.advance(30)
     replay = decide(stack.client, aid, "accepted", "Сверю журнал")
@@ -77,7 +77,7 @@ def test_decision_replay_preserves_decided_at_after_clock_moves_and_strips_comme
 @pytest.mark.parametrize("decision,comment", [("rejected", "другой"), ("accepted", "другой")])
 def test_decision_conflict_does_not_change_saved_decision(stack, decision, comment):
     nid = finish_job(stack)
-    analyze(stack.client, nid)
+    aid = analyze(stack.client, nid).json()["id"]
     decide(stack.client, aid, "accepted", "Первый")
     assert_error(decide(stack.client, aid, decision, comment), 409, "decision_conflict")
     saved = stack.client.get(f"/notifications/{nid}/advice").json()
@@ -93,7 +93,7 @@ def test_decision_conflict_does_not_change_saved_decision(stack, decision, comme
 ])
 def test_invalid_decision_payload_is_rejected_without_record(stack, body, expected):
     nid = finish_job(stack)
-    analyze(stack.client, nid)
+    aid = analyze(stack.client, nid).json()["id"]
     response = stack.client.post(f"/advice/{aid}/decision", json=body)
     assert response.status_code == expected
     assert stack.client.get(f"/notifications/{nid}/advice").json()["decision"] is None

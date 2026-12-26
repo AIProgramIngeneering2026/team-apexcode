@@ -1,10 +1,11 @@
 """Concurrent analysis relies on UNIQUE(notification_id), not an application lock."""
 from threading import Barrier
 
-from notify.adapters.mock_advisor import MockAdvisor
 from tests.advice.conftest import finish_job
 from tests.advice.helpers import analyze
 from tests.storage.helpers import run_together
+
+from notify.adapters.mock_advisor import MockAdvisor
 
 
 def test_two_simultaneous_analysis_requests_create_one_identical_proposal_twenty_times(stack):
