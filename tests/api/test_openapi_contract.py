@@ -119,3 +119,45 @@ def test_documented_status_codes_are_reproducible(client, contract):
     )
     assert invalid.status_code == 422
     _validate_against(contract, "Error", invalid.json())
+
+def test_advice_and_decision_success_and_error_responses_match_schemas(
+    client, contract, repo, advice_service
+):
+    from tests.storage.helpers import to_state
+
+    notification_id = to_state(repo, "failed")
+    created = client.post(f"/notifications/{notification_id}/advice")
+    assert created.status_code == 201
+    _validate_against(contract, "Advice", created.json())
+    replay = client.post(f"/notifications/{notification_id}/advice")
+    assert replay.status_code == 200
+    _validate_against(contract, "Advice", replay.json())
+
+    aid = created.json()["id"]
+    decision = client.post(f"/advice/{aid}/decision", json={"decision":"accepted", "comment":"ok"})
+    assert decision.status_code == 201
+    _validate_against(contract, "Advice", decision.json())
+    decision_replay = client.post(
+        f"/advice/{aid}/decision", json={"decision": "accepted", "comment": "ok"}
+    )
+    assert decision_replay.status_code == 200
+    _validate_against(contract, "Advice", decision_replay.json())
+    conflict = client.post(
+        f"/advice/{aid}/decision", json={"decision": "rejected", "comment": "other"}
+    )
+    assert conflict.status_code == 409
+    _validate_against(contract, "Error", conflict.json())
+
+
+def test_advisor_invalid_response_error_matches_openapi_schema(
+    client, contract, repo, advice_service
+):
+    from notify.adapters.mock_advisor import MockAdvisor
+    from tests.storage.helpers import to_state
+
+    notification_id = to_state(repo, "failed")
+    advice_service._advisor = MockAdvisor(script=[{"action":"check_delivery", "reason":"x",
+        "evidence":[{"field":"failure_reason", "value":"invented"}], "confidence":0.8}])
+    response = client.post(f"/notifications/{notification_id}/advice")
+    assert response.status_code == 502
+    _validate_against(contract, "Error", response.json())
