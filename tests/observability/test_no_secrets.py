@@ -115,3 +115,50 @@ def test_real_httpx_sender_does_not_log_receiver_url(logs):
     assert logs.events("job.finished", outcome="delivered")
     assert_clean(logs)
     sender.close()
+
+
+def test_advice_does_not_log_recipient_message_reason_or_operator_comment(logs):
+    from notify.adapters.mock_advisor import MockAdvisor
+
+    secret_recipient = f"https://example.org/hook?token={TOKEN}"
+    secret_message = f"private body {TEXT}"
+    stack = build_stack([503])
+    created = post_notification(
+        stack.client, body(recipient=secret_recipient, message=secret_message)
+    )
+    nid = created.json()["id"]
+    stack.worker.run_once()
+    stack.advice._advisor = MockAdvisor(
+        script=[
+            {
+                "action": "contact_receiver_owner",
+                "reason": f"private rationale {TOKEN}",
+                "evidence": [{"field": "failure_reason", "value": "receiver_error"}],
+                "confidence": 0.75,
+            }
+        ]
+    )
+    stack.client.post(f"/notifications/{nid}/advice")
+    advice = stack.client.get(f"/notifications/{nid}/advice").json()
+    stack.client.post(
+        f"/advice/{advice['id']}/decision",
+        json={"decision": "accepted", "comment": f"operator {EXC}"},
+    )
+    assert logs.events("advice.created", job_id=nid)
+    assert logs.events("advice.decision_saved", job_id=nid)
+    assert_clean(logs)
+
+
+def test_advisor_exception_text_with_secret_is_not_logged(logs):
+    from notify.adapters.mock_advisor import MockAdvisor
+
+    stack = build_stack([503])
+    created = post_notification(stack.client)
+    nid = created.json()["id"]
+    stack.worker.run_once()
+    stack.advice._advisor = MockAdvisor(script=[RuntimeError(f"password={EXC}")])
+    response = stack.client.post(f"/notifications/{nid}/advice")
+    assert response.status_code == 502
+    event = logs.events("advice.rejected", job_id=nid)[0]
+    assert event["exc_type"] == "AdvisorUnavailable" or event["error_code"] == "advisor_unavailable"
+    assert_clean(logs)
