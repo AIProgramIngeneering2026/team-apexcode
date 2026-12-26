@@ -98,6 +98,7 @@ curl -i localhost:8000/health/ready
 pip install -e ".[dev,storage,api,adapters,postgres]"
 pytest
 ruff check .
+pytest tests/advice tests/observability --no-cov
 ```
 
 Тесты PostgreSQL включаются переменной окружения `NOTIFY_TEST_POSTGRES_URL` (URL тестовой БД);
@@ -109,6 +110,48 @@ NOTIFY_TEST_POSTGRES_URL=postgresql+psycopg://notify:password@localhost:5432/not
 
 Документы: [архитектура](docs/architecture.md), [проверки здоровья](docs/health.md),
 [наблюдаемость](docs/observability.md).
+
+## Советы агента и решения оператора
+
+Для завершённого уведомления (`delivered` или `failed`) Notify может запросить совет mock-агента. Агент предлагает следующий шаг дежурного, но **не меняет Job, не отправляет уведомление повторно и не вызывает каналы**. Решение `accepted` или `rejected` отдельно и явно записывает оператор через API. На одно уведомление сохраняется не более одного предложения; первое решение окончательно.
+
+Операции API:
+
+- `POST /notifications/{id}/advice` — запросить анализ (`201` новое предложение, `200` повтор);
+- `GET /notifications/{id}/advice` — прочитать предложение и решение;
+- `POST /advice/{advice_id}/decision` — записать решение оператора (`201` запись, `200` идемпотентный повтор).
+
+По умолчанию используется локальный `MockAdvisor`; внешняя модель и API-ключи не нужны. `ADVISOR=mock` включает его, `ADVISOR=off` отключает маршруты советов. `ADVISOR_TIMEOUT_SECONDS` задаёт таймаут агента (по умолчанию 5 секунд). Агент получает только разрешённый контекст без `recipient` и `message`; ответ проверяется до сохранения.
+
+### Демонстрация с mock-агентом
+
+После `cp .env.example .env` и `docker compose up --build` выполните команды ниже. Для быстрого отказа используется fake-получатель `/error503`; для таймаута (около 17 секунд до `failed/timeout`) замените путь получателя на `/slow`.
+
+```bash
+# 1. Создать уведомление с быстрым отказом
+curl -s -X POST localhost:8000/notifications \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-p8-1' \
+  -d '{"channel":"webhook","recipient":"http://fake-webhook:8080/error503","message":"demo"}'
+# 2. Сохранить id и дождаться failed через GET /notifications/<id>
+# 3. Запросить совет
+curl -s -i -X POST localhost:8000/notifications/<id>/advice -H 'X-Correlation-ID: req-analyze'
+# 4. Принять совет
+curl -s -i -X POST localhost:8000/advice/<advice_id>/decision \
+  -H 'Content-Type: application/json' -H 'X-Correlation-ID: req-decide' \
+  -d '{"decision":"accepted","comment":"Сверю с журналом провайдера"}'
+# 5. Повторить тот же запрос: 200 и прежний decided_at
+curl -s -i -X POST localhost:8000/advice/<advice_id>/decision \
+  -H 'Content-Type: application/json' -H 'X-Correlation-ID: req-decide-retry' \
+  -d '{"decision":"accepted","comment":"Сверю с журналом провайдера"}'
+# 6. Перезапустить приложение и прочитать совет и исходный Job
+docker compose restart app
+curl -s localhost:8000/notifications/<id>/advice
+curl -s localhost:8000/notifications/<id>
+# 7. Найти записи журнала по Job
+docker compose logs app | grep '"job_id": "<id>"'
+```
+
+Сравните шаг 2 и шаг 6: статус, причина и попытки Job не меняются после анализа и решения. Повторного вызова получателя нет.
 
 ## Миграции базы данных
 
@@ -169,7 +212,9 @@ ruff check .    # линтер
 - [docs/architecture.md](docs/architecture.md) — схемы контекста и компонентов, ответственность компонентов
 - [docs/state-machine.md](docs/state-machine.md) — состояния уведомления, разрешённые и запрещённые переходы
 - [docs/api/openapi.yaml](docs/api/openapi.yaml) — контракт API (OpenAPI 3), единый формат ошибок
-- [docs/tool-contract.md](docs/tool-contract.md) — контракт канала (`Channel`), каналы `log` и `webhook`
+- [docs/tool-contract.md](docs/tool-contract.md) — контракт канала (`Channel`) и агента (`Advisor`), каналы `log` и `webhook`
+- [docs/p8-plan.md](docs/p8-plan.md) — план практики 8
+- [docs/adr/0008-advisor-proposals.md](docs/adr/0008-advisor-proposals.md) — предложения агента и решения оператора
 - Решения (ADR):
   - [ADR-0001](docs/adr/0001-background-worker.md) — отправка фоновым воркером, очередь в БД;
   - [ADR-0002](docs/adr/0002-idempotency-key-storage.md) — ключ идемпотентности хранится в таблице уведомлений;
@@ -177,7 +222,8 @@ ruff check .    # линтер
   - [ADR-0004](docs/adr/0004-repository-port.md) — порт хранилища `NotificationRepository`, синхронный, один метод — одна транзакция;
   - [ADR-0005](docs/adr/0005-webhook-receiver-contract.md) — контракт подтверждения webhook-получателя, таймауты и повторы;
   - [ADR-0006](docs/adr/0006-structured-logging-and-correlation.md) — структурированное логирование и correlation ID;
-  - [ADR-0007](docs/adr/0007-postgresql-and-compose.md) — PostgreSQL и Docker Compose
+  - [ADR-0007](docs/adr/0007-postgresql-and-compose.md) — PostgreSQL и Docker Compose;
+  - [ADR-0008](docs/adr/0008-advisor-proposals.md) — предложение агента и решение оператора
 - [docs/contract-check.md](docs/contract-check.md) — проверка контракта колодой К1–К10, раздел «Что предложил ИИ»
 - [docs/backlog.md](docs/backlog.md) — список задач (зеркало issues)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — правила веток, коммитов, review и Definition of Done
