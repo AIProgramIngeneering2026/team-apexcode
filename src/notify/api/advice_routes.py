@@ -58,6 +58,7 @@ def build_advice_router(service: AdviceService) -> APIRouter:
         responses={200: {}, 400: {}, 404: {}, 409: {}, 413: {}, 422: {}, 500: {}},
     )
     async def record_decision(advice_id: str, request: Request):
+        request.state.advice_id = advice_id
         payload = await read_json_object(request)
         try:
             data = AdviceDecisionRequest.model_validate(payload)
@@ -68,9 +69,8 @@ def build_advice_router(service: AdviceService) -> APIRouter:
             result = await run_in_threadpool(
                 service.decide, advice_id, data.decision, data.comment, correlation_id
             )
-        except DecisionConflict as conflict:
-            request.state.job_id = conflict.notification_id
-            request.state.advice_id = advice_id
+        except (DecisionConflict, AdviceNotFound) as error:
+            request.state.job_id = error.notification_id
             raise
         request.state.job_id = result.view.proposal.notification_id
         request.state.advice_id = result.view.proposal.id
