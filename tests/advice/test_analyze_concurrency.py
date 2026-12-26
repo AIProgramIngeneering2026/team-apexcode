@@ -26,7 +26,12 @@ def test_two_simultaneous_analysis_requests_create_one_identical_proposal_twenty
 
     for _ in range(20):
         notification_id = finish_job(stack, "timeout")
-        responses = run_together(2, lambda _index: analyze(stack.client, notification_id))
+        responses = run_together(
+            2,
+            lambda _index, notification_id=notification_id: analyze(
+                stack.client, notification_id
+            ),
+        )
         assert {response.status_code for response in responses} == {200, 201}
         first, second = (response.json() for response in responses)
         assert first["id"] == second["id"]

@@ -8,8 +8,15 @@ def test_opposite_operator_decisions_have_one_winner_for_twenty_jobs(stack):
     for index in range(20):
         nid = finish_job(stack, "timeout")
         aid = analyze(stack.client, nid).json()["id"]
-        responses = run_together(2, lambda i: decide(stack.client, aid,
-            "accepted" if i == 0 else "rejected", f"operator-{i}-{index}"))
+        responses = run_together(
+            2,
+            lambda i, aid=aid, index=index: decide(
+                stack.client,
+                aid,
+                "accepted" if i == 0 else "rejected",
+                f"operator-{i}-{index}",
+            ),
+        )
         assert {r.status_code for r in responses} == {201, 409}
         winner = next(r.json() for r in responses if r.status_code == 201)
         conflict = next(r.json() for r in responses if r.status_code == 409)
